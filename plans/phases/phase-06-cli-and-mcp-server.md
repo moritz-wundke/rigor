@@ -36,16 +36,18 @@ crates/rigor-cli/
   - `--level <L1|L2|L3|L4|off>`
   - `--verbose` / `-v` (controls `tracing_subscriber` stderr logging — **CRITICAL:** when running `rigor mcp`, logs MUST go strictly to `stderr` so `stdout` remains pure JSON-RPC!).
 - Subcommands:
-  1. `rigor init [--force] [--template <json|rust|sql|typescript>]`
+  1. `rigor init [--force] [--preset <auto|generic|json|rust|python|typescript|sql|fintech>]` (also alias `--template`):
+     - `auto` inspects workspace markers (`Cargo.toml` -> `rust`, `pyproject.toml`/`requirements.txt` -> `python`, `package.json`/`tsconfig.json` -> `typescript`, else `generic`).
   2. `rigor validate` (visible alias `check`):
      - `--file <PATH>` or `--stdin`
      - `--schema <PATH>`
      - `--lang <rust|python|typescript|sql|json>`
      - `--json` (machine-readable `ValidationIssue` JSON output)
+     - Prints crisp PITL status summary with microsecond validation timing (`[RIGOR L2] ✓ Verified (140µs)` / `✗ Failed (...)`) to `stderr` (or machine JSON to `stdout` under `--json`).
      - Exits `0` on pass, `1` on validation failure (or `2` when `--hook-style` / hook mode is used).
   3. `rigor run <PROMPT>` (or `--prompt-file <PATH>`):
-     - Executes `ExecutionEngine::run` end-to-end using BYOK env keys and prints verified output to `stdout` (and optional `--audit` metadata to `stderr`).
-  4. `rigor proxy [--host 127.0.0.1] [--port 8787]`:
+     - Executes `ExecutionEngine::run` end-to-end using BYOK env keys and prints verified output to `stdout` (and optional `--audit` / microsecond PITL summary to `stderr`).
+  4. `rigor proxy [--host 127.0.0.1] [--port 8787]` (also `--bind <HOST:PORT>`):
      - Loads `RigorConfig`, constructs `ValidatorRegistry` + `MultiProviderRouter` + `ExecutionEngine`, and serves `rigor-proxy` with graceful `Ctrl+C` (`tokio::signal::ctrl_c`) shutdown.
   5. `rigor mcp [--workspace <PATH>]`:
      - Starts the stdio MCP server.
@@ -53,7 +55,7 @@ crates/rigor-cli/
 ### 6.2 `rigor init` (`cmd_init.rs`)
 - Writes a clean, well-commented starter `rigor.toml` and `schemas/output.schema.json` in the current working directory.
 - Refuses to overwrite existing files unless `--force` is passed.
-- Templates adjust `[validators.ast].languages` and `[validators.command].cmd` appropriately (e.g., `cargo check --message-format=json` for `--template rust`).
+- Presets adjust `[validators.ast].languages`, `[validators.rhai].script`, and `[validators.command].cmd` appropriately (e.g., `cargo check --message-format=json` for `rust`, invoice ledger rules for `fintech`).
 
 ### 6.3 `rigor mcp` Stdio Server (`mcp.rs`)
 Implement a clean, zero-bloat **Model Context Protocol (JSON-RPC 2.0 over newline-delimited stdin/stdout)** server supporting:

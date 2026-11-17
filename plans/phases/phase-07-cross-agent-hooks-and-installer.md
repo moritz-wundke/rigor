@@ -30,7 +30,7 @@ rigor/
 
 ### 7.1 Embedded Assets (`assets/`)
 Embed via `include_str!("../../../assets/...")`:
-- `assets/SKILL.md`: Concise skill with YAML frontmatter (`name: rigor`, `description: ...`) explaining `/rigor L1`..`/rigor L4`, `rigor.toml`, and instructing coding agents to fix validation errors returned by hooks or `rigor mcp` before finishing.
+- `assets/SKILL.md`: Concise Process-in-the-Loop (PITL) skill (~150 tokens) with YAML frontmatter (`name: rigor`, `description: ...`) explaining `/rigor L1`..`/rigor L4`, `rigor.toml`, and the Agent Protocol (read `[validator] path: message` traces when a hook exits `2`, fix only reported violations, never weaken schemas/rules).
 - `assets/cursor-rule.mdc`: Cursor `.mdc` rule (`alwaysApply: true` or globs) enforcing `rigor validate` / `rigor.toml` compliance.
 - `assets/agents-snippet.md`: Self-contained markdown section bounded by `<!-- rigor:start -->` and `<!-- rigor:end -->` markers for idempotent insertion/updating in `AGENTS.md`.
 
@@ -50,7 +50,8 @@ Parse stdin JSON (`serde_json::Value`) and normalize across agents:
 #### B. Infinite-Loop Session Guard
 - Derive a sanitized `session_id` from payload (`session_id` / `conversation_id` / fallback `"default"` — sanitize to alphanumeric/`-`/`_` to prevent path traversal).
 - Track state in `std::env::temp_dir().join(format!("rigor-hook-{session_id}.json"))`:
-  - Store `{ active_level, stop_attempts, last_updated }`.
+  - Store `{ active_level, stop_attempts, attempts_by_target, last_failed_content, last_issues, last_updated }`.
+  - Storing `last_failed_content` and `last_issues` per target file lets Phase 8 (`rigor-telemetry`) record a verified `(rejected, chosen)` repair pair as soon as the agent fixes the file on the next pass!
   - Check `stop_hook_active` boolean if provided by Claude/Cursor, AND check `stop_attempts >= policy.max_retries`.
   - When max hook retries are reached, **allow completion** (`ExitCode::SUCCESS`) with a clear warning on `stderr` rather than trapping the user's coding agent forever! (Reset `stop_attempts` when validation passes or on new `user-prompt`.)
 

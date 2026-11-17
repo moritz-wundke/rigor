@@ -6,35 +6,37 @@ This guide coordinates coding agents building **Rigor**, a dual-mode (HTTP/SSE p
 
 ## 1. System Architecture & Crate Dependency DAG
 
-Rigor compiles into a single cross-platform binary (`rigor`) from a 5-crate Rust workspace:
+Rigor compiles into a single cross-platform binary (`rigor`) from the Rust workspace (plus `rigor-bench` and `rule-vm-guest`):
 
 ```text
                        ┌──────────────────┐
                        │    rigor-cli     │  Binary (`rigor`): CLI, MCP server,
-                       │  (assets/ embedded)│  cross-agent hooks, installer
+                       │  (assets/ embedded)│  hooks, installer, stats, distill
                        └────────┬─────────┘
-             ┌──────────────────┼──────────────────┐
-             ▼                  ▼                  ▼
-    ┌─────────────────┐ ┌──────────────┐ ┌───────────────────┐
-    │   rigor-proxy   │ │rigor-providers│ │ rigor-validators  │
-    │ Axum HTTP/SSE   │ │ Anthropic,   │ │ jsonschema, rhai, │
-    │ Hold-and-Verify │ │ OpenAI, BYOK │ │ tree-sitter, sql, │
-    └────────┬────────┘ │ Gemini,Local │ │ sandboxed command │
-             │          └──────┬───────┘ └─────────┬─────────┘
-             └─────────────────┼───────────────────┘
-                               ▼
-                       ┌──────────────────┐
-                       │    rigor-core    │  Config, precedence, directives,
-                       │                  │  Validator & LlmProvider traits,
-                       └──────────────────┘  ExecutionEngine, L1–L4, Consensus
+   ┌────────────────────┬───────┴──────────┬──────────────────┬─────────────────┐
+   ▼                    ▼                  ▼                  ▼                 ▼
+┌───────────┐  ┌──────────────┐  ┌──────────────────┐ ┌──────────────┐ ┌──────────────┐
+│rigor-proxy│  │rigor-providers│ │ rigor-validators │ │rigor-telemetry│ │rigor-distill │
+│Axum HTTP/ │  │Anthropic,    │  │ jsonschema, rhai,│ │SQLite WAL,   │ │TraceMiner,   │
+│SSE Hold-  │  │OpenAI, BYOK, │  │ tree-sitter, sql,│ │AdaptiveHints,│ │FP Oracle,    │
+│and-Verify │  │Gemini, Local │  │ command, extism  │ │DPO/SFT export│ │.wasm emitter │
+└─────┬─────┘  └──────┬───────┘  └────────┬─────────┘ └──────┬───────┘ └──────┬───────┘
+      └───────────────┼───────────────────┼──────────────────┼────────────────┘
+                      ▼                   ▼                  ▼
+              ┌──────────────────────────────────────────────────┐
+              │                   rigor-core                     │
+              │ Config, directives, traits, ExecutionEngine, L1-4│
+              └──────────────────────────────────────────────────┘
 ```
 
 ### Strict Layering Rules (No Circular Dependencies)
-1. `rigor-core` has **zero** HTTP client, web server, tree-sitter, or scripting dependencies.
-2. `rigor-validators` depends **only** on `rigor-core` + validator libraries.
+1. `rigor-core` has **zero** HTTP client, web server, tree-sitter, SQLite, Wasm, or scripting dependencies.
+2. `rigor-validators` depends **only** on `rigor-core` + validator libraries (and optional `extism` Wasm host).
 3. `rigor-providers` depends **only** on `rigor-core` + HTTP/TLS/streaming libraries.
-4. `rigor-proxy` depends on `rigor-core`, `rigor-validators`, and `rigor-providers` (or receives trait objects constructed from them).
-5. `rigor-cli` wires all crates together and embeds `assets/` templates via `include_str!`.
+4. `rigor-telemetry` depends **only** on `rigor-core` + `rusqlite` (`bundled`) for local `.rigor/telemetry.db` persistence.
+5. `rigor-distill` depends on `rigor-core`, `rigor-telemetry`, and rule evaluators (`rhai`, `tree-sitter`, `sha2`) for offline `.wasm` rule pack synthesis.
+6. `rigor-proxy` depends on `rigor-core`, `rigor-validators`, `rigor-providers`, and optionally `rigor-telemetry`.
+7. `rigor-cli` wires all crates together and embeds `assets/` templates (and prebuilt `rule_vm_guest.wasm` when enabled) via `include_str!` / `include_bytes!`.
 
 ---
 
@@ -42,16 +44,19 @@ Rigor compiles into a single cross-platform binary (`rigor`) from a 5-crate Rust
 
 Execute phases in dependency order. Phases marked as parallel-capable may be delegated to separate agents on branched workspaces once their upstream dependencies pass.
 
-| Phase | Spec File | Focus | Depends On | Parallelizable With |
-| :--- | :--- | :--- | :--- | :--- |
-| **Phase 1** | [phase-01-workspace-and-config.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-01-workspace-and-config.md) | Cargo workspace, `rigor-core` traits, `RigorConfig`, precedence, directive parser | — | — |
-| **Phase 2** | [phase-02-deterministic-validators.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-02-deterministic-validators.md) | `rigor-validators`: `jsonschema`, `tree-sitter`, `sqlparser`, `rhai`, command runner | Phase 1 | Phase 3 |
-| **Phase 3** | [phase-03-providers-and-byok.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-03-providers-and-byok.md) | `rigor-providers`: OpenAI, Anthropic, Gemini, Ollama, BYOK secrets, failover | Phase 1 | Phase 2 |
-| **Phase 4** | [phase-04-decision-loop-and-consensus.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-04-decision-loop-and-consensus.md) | `ExecutionEngine` state machine, stuck detection, L3 decision router, L4 consensus | Phases 1, 2, 3 | — |
-| **Phase 5** | [phase-05-http-sse-proxy.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-05-http-sse-proxy.md) | `rigor-proxy`: Axum `/v1/messages` & `/v1/chat/completions`, Hold-and-Verify SSE, audit logs | Phase 4 | Phase 6 |
-| **Phase 6** | [phase-06-cli-and-mcp-server.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-06-cli-and-mcp-server.md) | `rigor init`, `validate`/`check`, `run`, `proxy` wiring, `rigor mcp` stdio server | Phases 4, 5 | Phase 7 (after CLI skeleton) |
-| **Phase 7** | [phase-07-cross-agent-hooks-and-installer.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-07-cross-agent-hooks-and-installer.md) | `rigor hook` (Claude, Codex, Cursor, Gemini), session loop guard, `rigor install`, `assets/` | Phase 6 | — |
-| **Phase 8** | [phase-08-e2e-verification-docs-and-release.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-08-e2e-verification-docs-and-release.md) | Workspace E2E suite, mock HTTP + hook fixtures, `README.md`, CI & `cargo-dist` release | Phases 5, 6, 7 | — |
+| Phase | Spec File | Focus | Depends On | Parallelizable With | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Phase 1** | [phase-01-workspace-and-config.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-01-workspace-and-config.md) | Cargo workspace, `rigor-core` traits, `RigorConfig`, precedence, directive parser | — | — | Done |
+| **Phase 2** | [phase-02-deterministic-validators.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-02-deterministic-validators.md) | `rigor-validators`: `jsonschema`, `tree-sitter`, `sqlparser`, `rhai`, command runner | Phase 1 | Phase 3 | Done |
+| **Phase 3** | [phase-03-providers-and-byok.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-03-providers-and-byok.md) | `rigor-providers`: OpenAI, Anthropic, Gemini, Ollama, BYOK secrets, failover | Phase 1 | Phase 2 | Done |
+| **Phase 4** | [phase-04-decision-loop-and-consensus.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-04-decision-loop-and-consensus.md) | `ExecutionEngine` state machine, stuck detection, L3 decision router, L4 consensus | Phases 1, 2, 3 | — | Done |
+| **Phase 5** | [phase-05-http-sse-proxy.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-05-http-sse-proxy.md) | `rigor-proxy`: Axum `/v1/messages` & `/v1/chat/completions`, Hold-and-Verify SSE, audit logs | Phase 4 | Phase 6 | Done |
+| **Phase 6** | [phase-06-cli-and-mcp-server.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-06-cli-and-mcp-server.md) | `rigor init` (preset auto-detect), `validate`/`check`, `run`, `proxy`, `rigor mcp` stdio server | Phases 4, 5 | Phase 7 (after CLI skeleton) | Next |
+| **Phase 7** | [phase-07-cross-agent-hooks-and-installer.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-07-cross-agent-hooks-and-installer.md) | `rigor hook` (Claude, Codex, Cursor, Gemini), session loop guard, `rigor install`, PITL `assets/` | Phase 6 | Phase 8 | Pending |
+| **Phase 8** | [phase-08-telemetry-and-adaptive-hints.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-08-telemetry-and-adaptive-hints.md) | `rigor-telemetry` SQLite store, Adaptive Micro-Hints, `ExecutionEngine` DPO/SFT capture, `stats`, `export-dataset` | Phases 5, 6, 7 | — | Pending |
+| **Phase 9** | [phase-09-wasm-plugins-and-benchmarks.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-09-wasm-plugins-and-benchmarks.md) | `extism` Wasm host (`wasm.rs`), `rule-vm-guest`, `rigor-distill` (`rigor distill`), and `rigor-bench` suite | Phases 2, 4, 8 | — | Pending |
+| **Phase 10** | [phase-10-e2e-verification-docs-and-release.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-10-e2e-verification-docs-and-release.md) | Workspace E2E suite, mock HTTP + hook/telemetry/distill fixtures, PITL `README.md`, CI & release | Phases 6–9 | — | Pending |
+| **Phase 11** | [phase-11-out-of-the-box-packs-and-choreography.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-11-out-of-the-box-packs-and-choreography.md) | Out-of-the-Box Validator Packs (Tree-sitter S-expr rules, Secret/PII scanner, Unity C#/.asmdef pack) & Multi-Stage Process Choreography | Phase 10 | — | Pending (Post-v0.1 Packs) |
 
 ---
 

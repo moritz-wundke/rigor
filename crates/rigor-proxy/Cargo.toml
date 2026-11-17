@@ -1,0 +1,13 @@
+[package]
+name = "rigor-proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Transparent HTTP/SSE Hold-and-Verify proxy for Rigor"
+
+[dependencies]
+rigor-core.workspace = true
+rigor-providers.workspace = true
+rigor-validators.workspace = true

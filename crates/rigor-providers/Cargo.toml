@@ -1,0 +1,11 @@
+[package]
+name = "rigor-providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Multi-provider LLM adapters and BYOK credential resolution for Rigor"
+
+[dependencies]
+rigor-core.workspace = true

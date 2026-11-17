@@ -1,0 +1,18 @@
+[package]
+name = "rigor-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CLI, MCP stdio server, and cross-agent hook runner for Rigor"
+
+[[bin]]
+name = "rigor"
+path = "src/main.rs"
+
+[dependencies]
+rigor-core.workspace = true
+rigor-providers.workspace = true
+rigor-proxy.workspace = true
+rigor-validators.workspace = true

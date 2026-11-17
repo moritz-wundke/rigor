@@ -1,0 +1,11 @@
+[package]
+name = "rigor-validators"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic validators (JSON Schema, tree-sitter AST, SQL, Rhai, command) for Rigor"
+
+[dependencies]
+rigor-core.workspace = true

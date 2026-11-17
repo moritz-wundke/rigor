@@ -192,21 +192,11 @@ pub struct ValidatorsConfig {
 }
 
 /// JSON Schema validator settings under `[validators.schema]`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SchemaConfig {
     pub path: Option<PathBuf>,
     pub inline: Option<serde_json::Value>,
     pub strict_json: bool,
-}
-
-impl Default for SchemaConfig {
-    fn default() -> Self {
-        Self {
-            path: None,
-            inline: None,
-            strict_json: true,
-        }
-    }
 }
 
 /// Tree-sitter AST and SQL validator settings under `[validators.ast]`.

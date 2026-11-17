@@ -8,4 +8,21 @@ repository.workspace = true
 description = "Deterministic validators (JSON Schema, tree-sitter AST, SQL, Rhai, command) for Rigor"
 
 [dependencies]
+async-trait.workspace = true
+jsonschema.workspace = true
+rhai.workspace = true
 rigor-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlparser.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tree-sitter.workspace = true
+tree-sitter-json.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

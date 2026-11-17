@@ -1,0 +1,250 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::response::sse::Event;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, ValidationContext};
+use serde_json::{json, Value};
+
+use crate::headers::{
+    attach_rigor_headers, header_str, parse_request_meta, proxy_passthrough,
+    strip_directive_and_resolve_policy, strip_directive_in_raw_body, ProxyHttpError,
+};
+use crate::sse::{hold_and_verify_sse, SseProtocol};
+use crate::state::ProxyState;
+
+/// Handles `POST /v1/chat/completions` (OpenAI Chat Completions API compatible).
+pub async fn handle_chat_completions(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(mut raw_body): Json<Value>,
+) -> Result<Response, ProxyHttpError> {
+    let meta = parse_request_meta(&headers, Some("openai"), state.workspace_root.as_deref())?;
+
+    let mut messages = parse_openai_messages(&raw_body)?;
+    let requested_model = raw_body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let has_bearer = header_str(&headers, "authorization").is_some()
+        || header_str(&headers, "x-provider-key-openai").is_some();
+
+    let target_model = match requested_model.as_deref() {
+        Some(m) if m.contains('/') => m.to_string(),
+        Some(m)
+            if m.starts_with("claude-")
+                || m.starts_with("gpt-")
+                || m.starts_with("o1-")
+                || m.starts_with("o3-")
+                || m.starts_with("o4-")
+                || m.starts_with("gemini-") =>
+        {
+            m.to_string()
+        }
+        Some(m) if has_bearer => format!("openai/{m}"),
+        Some(m) => m.to_string(),
+        None => state.config.models.generator.clone(),
+    };
+
+    let client_response_schema = extract_response_format_schema(&raw_body);
+    let policy = strip_directive_and_resolve_policy(
+        &mut messages,
+        &state.config,
+        &meta,
+        client_response_schema,
+        target_model.clone(),
+    );
+
+    if policy.level == RigorLevel::Off {
+        strip_directive_in_raw_body(&mut raw_body, &messages);
+        let base_url = state
+            .config
+            .providers
+            .get("openai")
+            .and_then(|p| p.base_url.as_deref())
+            .unwrap_or("https://api.openai.com/v1")
+            .trim_end_matches('/');
+        let upstream_url = format!("{base_url}/chat/completions");
+        return proxy_passthrough(
+            &state.http_client,
+            &upstream_url,
+            &headers,
+            &["authorization"],
+            raw_body,
+        )
+        .await;
+    }
+
+    let stream = raw_body
+        .get("stream")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let mut val_ctx = ValidationContext {
+        workspace_root: state.workspace_root.clone(),
+        ..Default::default()
+    };
+    val_ctx.schema_override = policy.schema.clone();
+
+    let exec_req = ExecutionRequest {
+        messages,
+        policy: policy.clone(),
+        credentials: meta.credentials,
+        validation_ctx_template: val_ctx,
+        store_error_traces: false,
+    };
+
+    let response_model = requested_model.unwrap_or_else(|| target_model.clone());
+    if stream {
+        return Ok(hold_and_verify_sse(
+            state,
+            exec_req,
+            SseProtocol::OpenAi,
+            response_model,
+        ));
+    }
+
+    let result = state.execute_non_streaming(exec_req).await?;
+    let created = unix_timestamp_secs();
+    let body = json!({
+        "id": format!("chatcmpl-{}", result.audit.request_id),
+        "object": "chat.completion",
+        "created": created,
+        "model": response_model,
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": result.output
+            },
+            "finish_reason": "stop"
+        }],
+        "usage": {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0
+        }
+    });
+
+    let mut resp = Json(body).into_response();
+    attach_rigor_headers(resp.headers_mut(), policy.level, &result);
+    Ok(resp)
+}
+
+/// Builds protocol-compliant OpenAI `chat.completion.chunk` SSE events ending with `[DONE]`.
+pub fn build_sse_events(model: &str, request_id: &str, chunks: &[String]) -> Vec<Event> {
+    let created = unix_timestamp_secs();
+    let id = format!("chatcmpl-{request_id}");
+    let mut events = Vec::with_capacity(chunks.len() + 3);
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let delta = if idx == 0 {
+            json!({ "role": "assistant", "content": chunk })
+        } else {
+            json!({ "content": chunk })
+        };
+        events.push(
+            Event::default().data(
+                json!({
+                    "id": id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{
+                        "index": 0,
+                        "delta": delta,
+                        "finish_reason": null
+                    }]
+                })
+                .to_string(),
+            ),
+        );
+    }
+
+    events.push(
+        Event::default().data(
+            json!({
+                "id": id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string(),
+        ),
+    );
+    events.push(Event::default().data("[DONE]"));
+    events
+}
+
+fn parse_openai_messages(body: &Value) -> Result<Vec<ChatMessage>, ProxyHttpError> {
+    let msgs = body
+        .get("messages")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| ProxyHttpError::bad_request("missing `messages` array"))?;
+
+    let mut out = Vec::with_capacity(msgs.len());
+    for msg in msgs {
+        let role = match msg.get("role").and_then(|r| r.as_str()) {
+            Some("system") | Some("developer") => Role::System,
+            Some("user") => Role::User,
+            Some("assistant") => Role::Assistant,
+            Some("tool") => Role::Tool,
+            _ => {
+                return Err(ProxyHttpError::bad_request(
+                    "invalid or missing message `role`",
+                ))
+            }
+        };
+        let content = msg
+            .get("content")
+            .map(extract_openai_text)
+            .unwrap_or_default();
+        out.push(ChatMessage::new(role, content));
+    }
+    Ok(out)
+}
+
+fn extract_openai_text(val: &Value) -> String {
+    if let Some(s) = val.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = val.as_array() {
+        return arr
+            .iter()
+            .filter_map(|part| {
+                if part.get("type").and_then(|t| t.as_str()) == Some("text") {
+                    part.get("text").and_then(|t| t.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("");
+    }
+    String::new()
+}
+
+fn extract_response_format_schema(body: &Value) -> Option<Value> {
+    let rf = body.get("response_format")?;
+    if rf.get("type").and_then(|t| t.as_str()) != Some("json_schema") {
+        return None;
+    }
+    rf.pointer("/json_schema/schema").cloned()
+}
+
+fn unix_timestamp_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}

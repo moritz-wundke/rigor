@@ -1,0 +1,344 @@
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use axum::routing::post;
+use axum::Json;
+use rigor_core::{
+    CredentialMap, DecideRequest, ExecutionEngine, GenerateRequest, GenerateResponse, LlmProvider,
+    ProviderConfig, ProviderError, RigorConfig, RouterAction,
+};
+use rigor_proxy::{build_router, ProxyState};
+use rigor_validators::ValidatorRegistry;
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+struct MockLlm {
+    responses: Mutex<VecDeque<String>>,
+    seen_prompts: Mutex<Vec<String>>,
+    seen_creds: Mutex<Vec<CredentialMap>>,
+}
+
+impl MockLlm {
+    fn new(responses: Vec<&str>) -> Self {
+        Self {
+            responses: Mutex::new(responses.into_iter().map(str::to_string).collect()),
+            seen_prompts: Mutex::new(Vec::new()),
+            seen_creds: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl LlmProvider for MockLlm {
+    async fn generate(&self, req: GenerateRequest) -> Result<GenerateResponse, ProviderError> {
+        if let Some(last) = req.messages.last() {
+            self.seen_prompts.lock().unwrap().push(last.content.clone());
+        }
+        self.seen_creds.lock().unwrap().push(req.credentials);
+        let content = self
+            .responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| "{}".to_string());
+        Ok(GenerateResponse {
+            content,
+            model_used: req.model,
+            usage: None,
+        })
+    }
+
+    async fn decide(&self, _req: DecideRequest) -> Result<RouterAction, ProviderError> {
+        Ok(RouterAction::RetrySameModel {
+            repair_hint: "Return valid JSON matching schema".to_string(),
+        })
+    }
+}
+
+async fn spawn_proxy(
+    llm: Arc<MockLlm>,
+    mut cfg: RigorConfig,
+    schema: Option<Value>,
+) -> (SocketAddr, ProxyState) {
+    if let Some(s) = schema {
+        cfg.validators.schema.inline = Some(s);
+    }
+    let validators = Arc::new(ValidatorRegistry::from_config(&cfg).unwrap());
+    let engine = Arc::new(ExecutionEngine::new(llm, validators));
+    let state = ProxyState::new(engine, Arc::new(cfg), reqwest::Client::new(), None);
+    let app = build_router(state.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (addr, state)
+}
+
+#[tokio::test]
+async fn anthropic_non_streaming_strips_directive_and_self_heals() {
+    let llm = Arc::new(MockLlm::new(vec!["not-json", r#"{"ok": true}"#]));
+    let schema = json!({
+        "type": "object",
+        "required": ["ok"],
+        "properties": { "ok": { "type": "boolean" } }
+    });
+    let (addr, _) = spawn_proxy(llm.clone(), RigorConfig::default(), Some(schema)).await;
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!("http://{addr}/v1/messages"))
+        .header("x-api-key", "sk-ant-byok-test")
+        .json(&json!({
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 128,
+            "messages": [
+                { "role": "user", "content": "/rigor L2\nReturn ok JSON" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("x-rigor-level").unwrap(), "L2");
+    assert_eq!(resp.headers().get("x-rigor-verified").unwrap(), "true");
+    assert_eq!(resp.headers().get("x-rigor-attempts").unwrap(), "2");
+
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["content"][0]["text"], r#"{"ok": true}"#);
+
+    let prompts = llm.seen_prompts.lock().unwrap();
+    assert_eq!(prompts[0], "Return ok JSON");
+}
+
+#[tokio::test]
+async fn openai_streaming_hold_and_verify_sse_emits_keepalive_and_done() {
+    let llm = Arc::new(MockLlm::new(vec![r#"{"ok": true}"#]));
+    let schema = json!({
+        "type": "object",
+        "required": ["ok"],
+        "properties": { "ok": { "type": "boolean" } }
+    });
+    let (addr, _) = spawn_proxy(llm, RigorConfig::default(), Some(schema)).await;
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("authorization", "Bearer sk-oa-test")
+        .header("x-rigor-level", "L1")
+        .json(&json!({
+            "model": "gpt-5",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "Hello" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.headers().get("x-rigor-mode").unwrap(),
+        "hold-and-verify"
+    );
+    let raw_sse = resp.text().await.unwrap();
+    assert!(raw_sse.contains(": rigor-validating"));
+    assert!(raw_sse.contains("chat.completion.chunk"));
+    assert!(raw_sse.contains("data: [DONE]"));
+}
+
+#[tokio::test]
+async fn anthropic_streaming_hold_and_verify_sse_emits_valid_event_sequence() {
+    let llm = Arc::new(MockLlm::new(vec![r#"{"ok": true}"#]));
+    let schema = json!({
+        "type": "object",
+        "required": ["ok"],
+        "properties": { "ok": { "type": "boolean" } }
+    });
+    let (addr, _) = spawn_proxy(llm, RigorConfig::default(), Some(schema)).await;
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!("http://{addr}/v1/messages"))
+        .json(&json!({
+            "model": "anthropic/claude-sonnet-4-6",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "Hello" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), 200);
+    let raw_sse = resp.text().await.unwrap();
+    assert!(raw_sse.contains(": rigor-validating"));
+    assert!(raw_sse.contains("event: message_start"));
+    assert!(raw_sse.contains("event: content_block_start"));
+    assert!(raw_sse.contains("event: content_block_delta"));
+    assert!(raw_sse.contains("event: content_block_stop"));
+    assert!(raw_sse.contains("event: message_delta"));
+    assert!(raw_sse.contains("event: message_stop"));
+}
+
+#[tokio::test]
+async fn fail_closed_returns_422_and_audit_log_excludes_byok_secrets() {
+    let dir = TempDir::new().unwrap();
+    let audit_path = dir.path().join("logs").join("audit.jsonl");
+
+    let mut cfg = RigorConfig::default();
+    cfg.default.audit_log_path = Some(audit_path.clone());
+
+    let llm = Arc::new(MockLlm::new(vec!["bad", "still-bad"]));
+    let schema = json!({
+        "type": "object",
+        "required": ["ok"],
+        "properties": { "ok": { "type": "boolean" } }
+    });
+    let (addr, state) = spawn_proxy(llm.clone(), cfg, Some(schema)).await;
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("authorization", "Bearer sk-top-secret-byok-token")
+        .header("x-rigor-level", "L1")
+        .json(&json!({
+            "model": "openai/gpt-5",
+            "messages": [{ "role": "user", "content": "Hello" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), 422);
+    let err_json: Value = resp.json().await.unwrap();
+    assert_eq!(err_json["error"]["type"], "rigor_validation_failed");
+    assert!(!err_json["error"]["issues"].as_array().unwrap().is_empty());
+
+    // Confirm BYOK secret reached in-memory CredentialMap (drop guard before await)
+    {
+        let creds = llm.seen_creds.lock().unwrap();
+        assert_eq!(
+            creds[0].get("openai").unwrap().expose(),
+            "sk-top-secret-byok-token"
+        );
+    }
+
+    // Flush async audit writer and verify JSONL has zero secret leakage
+    state.audit_logger.as_ref().unwrap().flush().await;
+    let written = std::fs::read_to_string(&audit_path).unwrap();
+    assert!(!written.trim().is_empty());
+    assert!(!written.contains("sk-top-secret-byok-token"));
+}
+
+#[tokio::test]
+async fn rigor_off_performs_direct_upstream_passthrough() {
+    // Mock upstream Anthropic server
+    let upstream_app = axum::Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            Json(json!({
+                "id": "msg_upstream",
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "text", "text": "passthrough-ok" }]
+            }))
+        }),
+    );
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(upstream_listener, upstream_app).await.unwrap();
+    });
+
+    let mut cfg = RigorConfig::default();
+    cfg.providers.insert(
+        "anthropic".to_string(),
+        ProviderConfig {
+            base_url: Some(format!("http://{upstream_addr}")),
+            ..Default::default()
+        },
+    );
+
+    let llm = Arc::new(MockLlm::new(vec![]));
+    let (addr, _) = spawn_proxy(llm.clone(), cfg, None).await;
+
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/messages"))
+        .json(&json!({
+            "model": "claude-sonnet-4-6",
+            "messages": [{ "role": "user", "content": "/rigor off\nJust pass through" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("x-rigor-level").unwrap(), "off");
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "passthrough-ok");
+    // MockLlm was never called!
+    assert!(llm.seen_prompts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn health_endpoint_and_openai_response_format_schema_and_traversal_guard() {
+    let llm = Arc::new(MockLlm::new(vec![
+        r#"{"wrong": 1}"#,
+        r#"{"name": "rigor"}"#,
+    ]));
+    let (addr, _) = spawn_proxy(llm, RigorConfig::default(), None).await;
+    let client = reqwest::Client::new();
+
+    // /health
+    let health = client
+        .get(format!("http://{addr}/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), 200);
+    let hjson: Value = health.json().await.unwrap();
+    assert_eq!(hjson["status"], "ok");
+
+    // Traversal in X-Rigor-Schema is rejected with 400
+    let bad = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("x-rigor-schema", "../etc/passwd")
+        .json(&json!({
+            "model": "gpt-5",
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+
+    // Client response_format.json_schema is honored automatically without X-Rigor-Schema
+    let ok = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("x-rigor-level", "L1")
+        .json(&json!({
+            "model": "gpt-5",
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "pkg",
+                    "schema": {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": { "name": { "type": "string" } }
+                    }
+                }
+            },
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    assert_eq!(ok.headers().get("x-rigor-attempts").unwrap(), "2");
+}

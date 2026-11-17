@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::audit::AuditReceipt;
 use crate::types::ValidationIssue;
 
 /// Top-level error type for `rigor-core`.
@@ -83,6 +84,7 @@ pub enum EngineError {
     MaxRetriesExceeded {
         attempts: u8,
         issues: Vec<ValidationIssue>,
+        audit: Box<AuditReceipt>,
     },
 
     #[error("execution aborted by decision model after {attempts} attempt(s): {reason}")]
@@ -90,6 +92,7 @@ pub enum EngineError {
         reason: String,
         attempts: u8,
         issues: Vec<ValidationIssue>,
+        audit: Box<AuditReceipt>,
     },
 
     #[error(transparent)]

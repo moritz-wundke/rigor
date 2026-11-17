@@ -12,7 +12,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rigor_core::{EffectivePolicy, RigorConfig, ValidationContext, ValidationIssue, Validator};
+use async_trait::async_trait;
+use rigor_core::{
+    EffectivePolicy, RigorConfig, ValidationContext, ValidationIssue, Validator, ValidatorRunner,
+};
 use thiserror::Error;
 
 pub use ast::AstValidator;
@@ -148,6 +151,17 @@ impl ValidatorRegistry {
         } else {
             Err(all_issues)
         }
+    }
+}
+
+#[async_trait]
+impl ValidatorRunner for ValidatorRegistry {
+    async fn validate_for_level(
+        &self,
+        policy: &EffectivePolicy,
+        ctx: &ValidationContext,
+    ) -> Result<(), Vec<ValidationIssue>> {
+        ValidatorRegistry::validate_for_level(self, policy, ctx).await
     }
 }
 

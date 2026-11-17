@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 
+use crate::directive::EffectivePolicy;
 use crate::error::ProviderError;
 use crate::secret::CredentialMap;
 use crate::types::{ChatMessage, RouterAction, TokenUsage, ValidationContext, ValidationIssue};
@@ -12,6 +13,18 @@ pub trait Validator: Send + Sync {
 
     /// Validates the candidate in `ctx`, returning `Ok(())` on pass or all detected `ValidationIssue`s on failure.
     async fn validate(&self, ctx: &ValidationContext) -> Result<(), Vec<ValidationIssue>>;
+}
+
+/// Abstracted level-aware validator runner so `ExecutionEngine` stays decoupled
+/// from `rigor-validators` internals.
+#[async_trait]
+pub trait ValidatorRunner: Send + Sync {
+    /// Executes all configured validators for `policy` against `ctx`.
+    async fn validate_for_level(
+        &self,
+        policy: &EffectivePolicy,
+        ctx: &ValidationContext,
+    ) -> Result<(), Vec<ValidationIssue>>;
 }
 
 /// Request payload sent to an `LlmProvider` for candidate generation.

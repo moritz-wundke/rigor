@@ -8,4 +8,17 @@ repository.workspace = true
 description = "Multi-provider LLM adapters and BYOK credential resolution for Rigor"
 
 [dependencies]
+async-trait.workspace = true
+reqwest.workspace = true
 rigor-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true

@@ -86,6 +86,7 @@ pub async fn handle_chat_completions(
         .unwrap_or(false);
 
     let mut val_ctx = ValidationContext {
+        file_path: meta.target_path.clone(),
         workspace_root: state.workspace_root.clone(),
         ..Default::default()
     };

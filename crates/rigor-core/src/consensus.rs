@@ -10,7 +10,7 @@ use crate::engine::{ExecutionRequest, ExecutionResult};
 use crate::error::EngineError;
 use crate::prompt_repair::{extract_original_prompt, format_issues};
 use crate::traits::{GenerateRequest, LlmProvider, ValidatorRunner};
-use crate::types::{ChatMessage, Role, ValidationIssue};
+use crate::types::{ChatMessage, Role, TokenUsage, ValidationIssue};
 
 #[derive(Debug, Clone, Deserialize)]
 struct ConsensusPick {
@@ -36,6 +36,8 @@ struct SampleResult {
     output: String,
     model_used: String,
     issues: Vec<ValidationIssue>,
+    gate_overhead_us: u64,
+    usage: Option<TokenUsage>,
 }
 
 /// Executes L4 consensus mode:
@@ -43,10 +45,13 @@ struct SampleResult {
 /// 2. Returns immediately if 1 valid candidate exists or all valid candidates canonicalize identically.
 /// 3. Invokes the judge model when >= 2 valid candidates diverge.
 /// 4. Returns the least-broken candidate as a repair seed if 0 candidates pass.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_l4_consensus(
     llm: &Arc<dyn LlmProvider>,
     validators: &Arc<dyn ValidatorRunner>,
     req: &ExecutionRequest,
+    initial_messages: &[ChatMessage],
+    adaptive_hints_injected: bool,
     started_at: Instant,
     request_id: String,
     timestamp_unix_ms: u64,
@@ -58,7 +63,7 @@ pub(crate) async fn run_l4_consensus(
         let llm = Arc::clone(llm);
         let validators = Arc::clone(validators);
         let policy = req.policy.clone();
-        let messages = req.messages.clone();
+        let messages = initial_messages.to_vec();
         let credentials = req.credentials.clone();
         let mut ctx = req.validation_ctx_template.clone();
         if ctx.schema_override.is_none() {
@@ -78,16 +83,20 @@ pub(crate) async fn run_l4_consensus(
                 .await?;
 
             ctx.candidate = gen_resp.content.clone();
+            let gate_start = Instant::now();
             let issues = match validators.validate_for_level(&policy, &ctx).await {
                 Ok(()) => Vec::new(),
                 Err(issues) => issues,
             };
+            let gate_overhead_us = gate_start.elapsed().as_micros() as u64;
 
             Ok(SampleResult {
                 index: idx,
                 output: gen_resp.content,
                 model_used: gen_resp.model_used,
                 issues,
+                gate_overhead_us,
+                usage: gen_resp.usage,
             })
         });
     }
@@ -101,9 +110,17 @@ pub(crate) async fn run_l4_consensus(
     samples.sort_by_key(|s| s.index);
 
     let mut models_used = Vec::new();
+    let mut total_gate_overhead_us: u64 = 0;
+    let mut total_input_tokens: u64 = 0;
+    let mut total_output_tokens: u64 = 0;
     for s in &samples {
         if !models_used.contains(&s.model_used) {
             models_used.push(s.model_used.clone());
+        }
+        total_gate_overhead_us = total_gate_overhead_us.saturating_add(s.gate_overhead_us);
+        if let Some(u) = s.usage {
+            total_input_tokens = total_input_tokens.saturating_add(u.input_tokens);
+            total_output_tokens = total_output_tokens.saturating_add(u.output_tokens);
         }
     }
 
@@ -128,6 +145,12 @@ pub(crate) async fn run_l4_consensus(
             issue_count,
             decision_action: Some("l4_consensus_seed".to_string()),
             duration_ms: started_at.elapsed().as_millis() as u64,
+            gate_overhead_us: total_gate_overhead_us,
+            usage: (total_input_tokens > 0 || total_output_tokens > 0).then_some(TokenUsage {
+                input_tokens: total_input_tokens,
+                output_tokens: total_output_tokens,
+                total_tokens: total_input_tokens.saturating_add(total_output_tokens),
+            }),
             error_traces,
         };
 
@@ -174,6 +197,12 @@ pub(crate) async fn run_l4_consensus(
         issue_count: 0,
         decision_action: Some("l4_consensus_pass".to_string()),
         duration_ms,
+        gate_overhead_us: total_gate_overhead_us,
+        usage: (total_input_tokens > 0 || total_output_tokens > 0).then_some(TokenUsage {
+            input_tokens: total_input_tokens,
+            output_tokens: total_output_tokens,
+            total_tokens: total_input_tokens.saturating_add(total_output_tokens),
+        }),
         error_traces: None,
     };
 
@@ -190,6 +219,10 @@ pub(crate) async fn run_l4_consensus(
         per_attempt_issue_counts: vec![0],
         attempt_records: vec![attempt_record],
         duration_ms,
+        total_gate_overhead_us,
+        total_input_tokens,
+        total_output_tokens,
+        adaptive_hints_injected,
     };
 
     Ok(ConsensusOutcome::Resolved(ExecutionResult {

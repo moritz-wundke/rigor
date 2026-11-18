@@ -12,21 +12,22 @@ pub mod secret;
 pub mod traits;
 pub mod types;
 
-pub use audit::{AttemptRecord, AuditReceipt};
+pub use audit::{normalize_path_pattern, AttemptRecord, AuditReceipt};
 pub use config::{
     AstConfig, CommandConfig, DefaultConfig, LevelPolicy, LevelsConfig, ModelsConfig,
     PartialRigorConfig, ProviderConfig, ProviderFlavor, RhaiConfig, RigorConfig, SchemaConfig,
-    ValidatorsConfig,
+    TelemetryConfig, ValidatorsConfig,
 };
 pub use directive::{
     parse_fail_mode_header, parse_level_header, parse_prompt_directive, parse_schema_override,
     resolve_effective_policy, resolve_effective_policy_with_overrides, EffectivePolicy,
 };
-pub use engine::{ExecutionEngine, ExecutionRequest, ExecutionResult};
+pub use engine::{build_gate_events, ExecutionEngine, ExecutionRequest, ExecutionResult};
 pub use error::{ConfigError, CoreError, EngineError, ProviderError};
 pub use secret::{CredentialMap, SecretString};
 pub use traits::{
-    DecideRequest, GenerateRequest, GenerateResponse, LlmProvider, Validator, ValidatorRunner,
+    DecideRequest, GateEventInput, GenerateRequest, GenerateResponse, LlmProvider,
+    RepairTraceInput, TelemetrySink, Validator, ValidatorRunner,
 };
 pub use types::{
     ChatMessage, FailMode, RigorLevel, Role, RouterAction, TokenUsage, ValidationContext,

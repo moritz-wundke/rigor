@@ -19,6 +19,8 @@ pub struct RigorConfig {
     pub levels: LevelsConfig,
     #[serde(default)]
     pub validators: ValidatorsConfig,
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
 }
 
 /// Global/default runtime behavior under `[default]`.
@@ -262,6 +264,34 @@ impl Default for CommandConfig {
     }
 }
 
+/// Telemetry, adaptive micro-hints, and repair-trace capture settings under `[telemetry]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryConfig {
+    pub enabled: bool,
+    pub db_path: PathBuf,
+    pub capture_repair_pairs: bool,
+    pub adaptive_hints_enabled: bool,
+    pub adaptive_window_size: usize,
+    pub adaptive_min_samples: usize,
+    pub adaptive_fail_threshold: f64,
+    pub adaptive_max_hints: usize,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            db_path: PathBuf::from(".rigor/telemetry.db"),
+            capture_repair_pairs: true,
+            adaptive_hints_enabled: true,
+            adaptive_window_size: 30,
+            adaptive_min_samples: 5,
+            adaptive_fail_threshold: 0.40,
+            adaptive_max_hints: 3,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Partial Overlay Structs for Non-Destructive Config Merging
 // ---------------------------------------------------------------------------
@@ -274,6 +304,7 @@ pub struct PartialRigorConfig {
     pub providers: Option<BTreeMap<String, PartialProviderConfig>>,
     pub levels: Option<PartialLevelsConfig>,
     pub validators: Option<PartialValidatorsConfig>,
+    pub telemetry: Option<PartialTelemetryConfig>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -358,6 +389,18 @@ pub struct PartialCommandConfig {
     pub args: Option<Vec<String>>,
     pub timeout_ms: Option<u64>,
     pub working_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PartialTelemetryConfig {
+    pub enabled: Option<bool>,
+    pub db_path: Option<PathBuf>,
+    pub capture_repair_pairs: Option<bool>,
+    pub adaptive_hints_enabled: Option<bool>,
+    pub adaptive_window_size: Option<usize>,
+    pub adaptive_min_samples: Option<usize>,
+    pub adaptive_fail_threshold: Option<f64>,
+    pub adaptive_max_hints: Option<usize>,
 }
 
 macro_rules! override_opt {
@@ -491,6 +534,23 @@ impl RigorConfig {
                 override_some!(self.validators.command.working_dir, c.working_dir);
             }
         }
+
+        if let Some(t) = overlay.telemetry {
+            override_opt!(self.telemetry.enabled, t.enabled);
+            override_opt!(self.telemetry.db_path, t.db_path);
+            override_opt!(self.telemetry.capture_repair_pairs, t.capture_repair_pairs);
+            override_opt!(
+                self.telemetry.adaptive_hints_enabled,
+                t.adaptive_hints_enabled
+            );
+            override_opt!(self.telemetry.adaptive_window_size, t.adaptive_window_size);
+            override_opt!(self.telemetry.adaptive_min_samples, t.adaptive_min_samples);
+            override_opt!(
+                self.telemetry.adaptive_fail_threshold,
+                t.adaptive_fail_threshold
+            );
+            override_opt!(self.telemetry.adaptive_max_hints, t.adaptive_max_hints);
+        }
     }
 
     /// Validates configuration invariants (e.g., positive timeouts and consensus sample counts).
@@ -513,6 +573,22 @@ impl RigorConfig {
         if self.validators.rhai.max_depth == 0 {
             return Err(ConfigError::Invalid {
                 message: "validators.rhai.max_depth must be greater than 0".to_string(),
+            });
+        }
+        if self.telemetry.adaptive_window_size == 0 {
+            return Err(ConfigError::Invalid {
+                message: "telemetry.adaptive_window_size must be at least 1".to_string(),
+            });
+        }
+        if self.telemetry.adaptive_min_samples == 0 {
+            return Err(ConfigError::Invalid {
+                message: "telemetry.adaptive_min_samples must be at least 1".to_string(),
+            });
+        }
+        if !(0.0..=1.0).contains(&self.telemetry.adaptive_fail_threshold) {
+            return Err(ConfigError::Invalid {
+                message: "telemetry.adaptive_fail_threshold must be between 0.0 and 1.0"
+                    .to_string(),
             });
         }
         Ok(())

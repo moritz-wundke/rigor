@@ -6,8 +6,9 @@ use async_trait::async_trait;
 use axum::routing::post;
 use axum::Json;
 use rigor_core::{
-    CredentialMap, DecideRequest, ExecutionEngine, GenerateRequest, GenerateResponse, LlmProvider,
-    ProviderConfig, ProviderError, RigorConfig, RouterAction,
+    CredentialMap, DecideRequest, ExecutionEngine, GateEventInput, GenerateRequest,
+    GenerateResponse, LlmProvider, ProviderConfig, ProviderError, RepairTraceInput, RigorConfig,
+    RouterAction, TelemetrySink,
 };
 use rigor_proxy::{build_router, ProxyState};
 use rigor_validators::ValidatorRegistry;
@@ -341,4 +342,85 @@ async fn health_endpoint_and_openai_response_format_schema_and_traversal_guard()
         .unwrap();
     assert_eq!(ok.status(), 200);
     assert_eq!(ok.headers().get("x-rigor-attempts").unwrap(), "2");
+}
+
+struct MockAdaptiveTelemetry {
+    seen_targets: Mutex<Vec<Option<String>>>,
+}
+
+impl TelemetrySink for MockAdaptiveTelemetry {
+    fn render_prompt_injection(&self, _model_id: &str, file_path: Option<&str>) -> Option<String> {
+        self.seen_targets
+            .lock()
+            .unwrap()
+            .push(file_path.map(str::to_string));
+        if file_path == Some("src/api/orders.rs") {
+            Some(
+                "[Rigor Adaptive Process Guardrails]:\n- [ast]: Ensure valid Rust syntax."
+                    .to_string(),
+            )
+        } else {
+            None
+        }
+    }
+
+    fn record_gate_events(&self, _events: &[GateEventInput]) {}
+    fn record_repair_trace(&self, _trace: &RepairTraceInput) {}
+}
+
+#[tokio::test]
+async fn target_path_header_injects_adaptive_hints_and_blocks_traversal() {
+    let cfg = RigorConfig::default();
+    let llm = Arc::new(MockLlm::new(vec!["fn ok() -> i32 { 1 }"]));
+    let telemetry = Arc::new(MockAdaptiveTelemetry {
+        seen_targets: Mutex::new(Vec::new()),
+    });
+    let validators = Arc::new(ValidatorRegistry::from_config(&cfg).unwrap());
+    let sink: Arc<dyn TelemetrySink> = telemetry.clone();
+    let engine = Arc::new(ExecutionEngine::new(llm, validators).with_telemetry(sink, true));
+    let state = ProxyState::new(engine, Arc::new(cfg), reqwest::Client::new(), None);
+    let app = build_router(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = reqwest::Client::new();
+
+    // Path traversal in X-Rigor-Target-Path -> 400
+    let bad = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("x-rigor-target-path", "../etc/passwd")
+        .json(&json!({
+            "model": "gpt-5",
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+
+    // Valid target path -> adaptive hint injected and surfaced via x-rigor-adaptive-hints
+    let ok = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("x-rigor-level", "L2")
+        .header("x-rigor-target-path", "src/api/orders.rs")
+        .json(&json!({
+            "model": "gpt-5",
+            "messages": [{ "role": "user", "content": "write fn ok" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    assert_eq!(
+        ok.headers().get("x-rigor-adaptive-hints").unwrap(),
+        "injected"
+    );
+    assert_eq!(
+        telemetry.seen_targets.lock().unwrap().as_slice(),
+        &[Some("src/api/orders.rs".to_string())]
+    );
 }

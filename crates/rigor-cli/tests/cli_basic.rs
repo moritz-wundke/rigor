@@ -270,6 +270,15 @@ fn cli_mcp_stdio_handles_initialize_list_verify_and_traversal_guard() {
                 "method": "tools/call",
                 "params": { "name": "verify_output", "arguments": {} }
             }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_adaptive_hints",
+                    "arguments": { "path": "src/api/orders.rs" }
+                }
+            }),
         ];
 
         for r in reqs {
@@ -291,14 +300,14 @@ fn cli_mcp_stdio_handles_initialize_list_verify_and_traversal_guard() {
         .map(|l| serde_json::from_str(l).expect("every stdout line must be strict JSON-RPC"))
         .collect();
 
-    // 9 responses (notification id=None produced no line)
-    assert_eq!(lines.len(), 9);
+    // 10 responses (notification id=None produced no line)
+    assert_eq!(lines.len(), 10);
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "rigor");
 
     assert_eq!(lines[1]["id"], 2);
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
+    assert_eq!(tools.len(), 3);
 
     // verify_output invalid -> isError: true
     assert_eq!(lines[2]["id"], 3);
@@ -327,4 +336,11 @@ fn cli_mcp_stdio_handles_initialize_list_verify_and_traversal_guard() {
     // missing candidate -> -32602
     assert_eq!(lines[8]["id"], 9);
     assert_eq!(lines[8]["error"]["code"], -32602);
+
+    // get_adaptive_hints -> nominal on cold start
+    assert_eq!(lines[9]["id"], 10);
+    assert_eq!(lines[9]["result"]["isError"], false);
+    let hints_body: Value =
+        serde_json::from_str(lines[9]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(hints_body["status"], "nominal");
 }

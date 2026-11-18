@@ -1,14 +1,37 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
-use rigor_core::RigorLevel;
+use rigor_core::{RigorConfig, RigorLevel};
+use rigor_telemetry::TelemetryStore;
 
 /// Returns the parent directory of an explicit `--config` path when non-empty.
 pub fn config_base_dir(config_path: Option<&Path>) -> Option<&Path> {
     config_path
         .and_then(Path::parent)
         .filter(|p| !p.as_os_str().is_empty())
+}
+
+/// Opens the configured SQLite telemetry store when telemetry is enabled (or `--db` is given).
+pub fn open_telemetry_store(
+    cfg: &RigorConfig,
+    db_override: Option<&Path>,
+    workspace_root: Option<&Path>,
+) -> anyhow::Result<Option<Arc<TelemetryStore>>> {
+    if !cfg.telemetry.enabled && db_override.is_none() {
+        return Ok(None);
+    }
+    let mut t_cfg = cfg.telemetry.clone();
+    let raw_db = db_override.unwrap_or(&cfg.telemetry.db_path);
+    t_cfg.db_path = if raw_db.is_relative() {
+        workspace_root
+            .map(|root| root.join(raw_db))
+            .unwrap_or_else(|| raw_db.to_path_buf())
+    } else {
+        raw_db.to_path_buf()
+    };
+    Ok(Some(Arc::new(TelemetryStore::open_with_config(t_cfg)?)))
 }
 
 /// Rigor: Process-in-the-Loop (PITL) deterministic AI verification engine, proxy, and agent hook.
@@ -22,6 +45,10 @@ pub struct Cli {
     /// Path to rigor.toml config file (overrides ./rigor.toml)
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
+
+    /// Path to SQLite telemetry DB (defaults to .rigor/telemetry.db)
+    #[arg(long, global = true)]
+    pub db: Option<PathBuf>,
 
     /// Rigor strictness level override (off | L1 | L2 | L3 | L4)
     #[arg(long, global = true, value_parser = parse_rigor_level)]
@@ -56,6 +83,18 @@ pub enum Commands {
 
     /// Start the Model Context Protocol (MCP) JSON-RPC 2.0 stdio server
     Mcp(McpArgs),
+
+    /// Cross-agent lifecycle hook handler (Claude, Codex, Cursor, Gemini)
+    Hook(HookArgs),
+
+    /// Non-destructively install Rigor skills, rules, hooks, and MCP configs
+    Install(InstallArgs),
+
+    /// Display rule failure telemetry, adaptive hint status, and captured repair pairs
+    Stats(StatsArgs),
+
+    /// Export captured verified repair pairs as DPO or SFT JSONL dataset
+    ExportDataset(ExportDatasetArgs),
 }
 
 #[derive(Debug, Args)]
@@ -131,4 +170,71 @@ pub struct McpArgs {
     /// Workspace root directory for safe file validation
     #[arg(long)]
     pub workspace: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct HookArgs {
+    /// Target agent format (auto | claude | codex | cursor | gemini)
+    #[arg(long, default_value = "auto")]
+    pub agent: String,
+
+    /// Lifecycle event (pre-tool | post-tool | stop | user-prompt)
+    pub event: String,
+}
+
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    /// Auto-detect existing agent directories or install all supported integrations
+    #[arg(long)]
+    pub all: bool,
+
+    /// Install Claude Code skill (.claude/skills/rigor/SKILL.md) and hooks (.claude/settings.json)
+    #[arg(long)]
+    pub claude: bool,
+
+    /// Install Codex CLI hooks (.codex/hooks.json) and AGENTS.md guidance block
+    #[arg(long)]
+    pub codex: bool,
+
+    /// Install Cursor rule (.cursor/rules/rigor.mdc) and hooks (.cursor/hooks.json)
+    #[arg(long)]
+    pub cursor: bool,
+
+    /// Install Gemini CLI skill (.gemini/skills/rigor/SKILL.md) and hooks (.gemini/settings.json)
+    #[arg(long)]
+    pub gemini: bool,
+
+    /// Register `rigor mcp` non-destructively into MCP config files
+    #[arg(long)]
+    pub mcp: bool,
+
+    /// Install into global user home directory (~/.claude, ~/.codex, ~/.cursor, ~/.gemini)
+    #[arg(long)]
+    pub global: bool,
+
+    /// Preview planned changes without writing files
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StatsArgs {
+    /// Emit machine-readable JSON summary
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ExportDatasetArgs {
+    /// Dataset format (`dpo` or `sft`)
+    #[arg(long, default_value = "dpo")]
+    pub format: String,
+
+    /// Output JSONL file path
+    #[arg(short, long)]
+    pub output: PathBuf,
+
+    /// Filter traces by violated rule name (case-insensitive substring)
+    #[arg(long)]
+    pub rule: Option<String>,
 }

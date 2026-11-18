@@ -7,19 +7,21 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use rigor_core::{
     resolve_effective_policy_with_overrides, ChatMessage, CredentialMap, ExecutionEngine,
-    ExecutionRequest, LlmProvider, RigorConfig, RigorLevel, Role, ValidationContext,
+    ExecutionRequest, LlmProvider, RigorConfig, RigorLevel, Role, TelemetrySink, ValidationContext,
 };
 use rigor_providers::MultiProviderRouter;
+use rigor_telemetry::{format_adaptive_hints, TelemetryStore};
 use rigor_validators::ValidatorRegistry;
 use serde_json::{json, Value};
 
-use crate::cli::{config_base_dir, McpArgs};
+use crate::cli::{config_base_dir, open_telemetry_store, McpArgs};
 
 /// Runtime context for the stdio MCP server.
 pub struct McpContext {
     pub config: RigorConfig,
     pub validators: Arc<ValidatorRegistry>,
     pub llm: Arc<dyn LlmProvider>,
+    pub telemetry: Option<Arc<TelemetryStore>>,
     pub workspace_root: PathBuf,
     pub level_override: Option<RigorLevel>,
 }
@@ -30,6 +32,7 @@ impl McpContext {
         config: RigorConfig,
         workspace_root: PathBuf,
         validator_base: Option<&Path>,
+        db_path: Option<&Path>,
         level_override: Option<RigorLevel>,
     ) -> Result<Self> {
         let validators = Arc::new(ValidatorRegistry::from_config_with_base(
@@ -37,10 +40,12 @@ impl McpContext {
             Some(validator_base.unwrap_or(&workspace_root)),
         )?);
         let llm = Arc::new(MultiProviderRouter::new(config.clone())?);
+        let telemetry = open_telemetry_store(&config, db_path, Some(&workspace_root))?;
         Ok(Self {
             config,
             validators,
             llm,
+            telemetry,
             workspace_root,
             level_override,
         })
@@ -51,6 +56,7 @@ impl McpContext {
 pub async fn execute(
     args: &McpArgs,
     config_path: Option<&Path>,
+    db_path: Option<&Path>,
     level_override: Option<RigorLevel>,
 ) -> Result<()> {
     let workspace_root = match &args.workspace {
@@ -63,7 +69,13 @@ pub async fn execute(
     });
     let config = RigorConfig::load(effective_config_path.as_deref())?;
     let validator_base = config_base_dir(effective_config_path.as_deref());
-    let ctx = McpContext::from_config(config, workspace_root, validator_base, level_override)?;
+    let ctx = McpContext::from_config(
+        config,
+        workspace_root,
+        validator_base,
+        db_path,
+        level_override,
+    )?;
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -176,6 +188,17 @@ fn tools_list_payload() -> Value {
                     },
                     "required": ["path"]
                 }
+            },
+            {
+                "name": "get_adaptive_hints",
+                "description": "Retrieve active rolling adaptive process guardrails for a model and optional file path.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "model_id": { "type": "string", "description": "Optional model identifier (defaults to '*' or configured generator)" },
+                        "path": { "type": "string", "description": "Optional target file path for structural glob matching" }
+                    }
+                }
             }
         ]
     })
@@ -189,6 +212,7 @@ async fn handle_tool_call(
     match tool_name {
         "verify_output" => handle_verify_output(args, ctx).await,
         "validate_file" => handle_validate_file(args, ctx).await,
+        "get_adaptive_hints" => handle_get_adaptive_hints(args, ctx),
         _ => Err((-32601, format!("Unknown tool: {tool_name}"))),
     }
 }
@@ -268,7 +292,11 @@ async fn handle_verify_output(
         }
         Err(initial_issues) => {
             let runner = Arc::clone(&ctx.validators) as Arc<dyn rigor_core::ValidatorRunner>;
-            let engine = ExecutionEngine::new(Arc::clone(&ctx.llm), runner);
+            let mut engine = ExecutionEngine::new(Arc::clone(&ctx.llm), runner);
+            if let Some(ref store) = ctx.telemetry {
+                let sink = Arc::clone(store) as Arc<dyn TelemetrySink>;
+                engine = engine.with_telemetry(sink, ctx.config.telemetry.capture_repair_pairs);
+            }
             let repair_prompt = format!(
                 "Fix the following validation errors in the candidate output and return ONLY the corrected output.\nErrors: {}\n\nCandidate:\n{}",
                 serde_json::to_string(&initial_issues).unwrap_or_default(),
@@ -390,4 +418,49 @@ fn resolve_safe_workspace_path(
     }
 
     Ok(canonical_target)
+}
+
+fn handle_get_adaptive_hints(
+    args: &Value,
+    ctx: &McpContext,
+) -> std::result::Result<Value, (i32, String)> {
+    let model_id = args
+        .get("model_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("*");
+    let file_path = args.get("path").and_then(Value::as_str);
+
+    let hints = match &ctx.telemetry {
+        Some(store) => {
+            let t_cfg = &ctx.config.telemetry;
+            store
+                .select_adaptive_hints(
+                    model_id,
+                    file_path,
+                    t_cfg.adaptive_window_size,
+                    t_cfg.adaptive_min_samples,
+                    t_cfg.adaptive_fail_threshold,
+                    t_cfg.adaptive_max_hints,
+                )
+                .map_err(|e| (-32603, format!("Telemetry query failed: {e}")))?
+        }
+        None => Vec::new(),
+    };
+
+    let prompt_injection = format_adaptive_hints(&hints);
+    let payload = json!({
+        "status": if hints.is_empty() { "nominal" } else { "active" },
+        "model_id": model_id,
+        "path": file_path,
+        "hints": hints,
+        "prompt_injection": prompt_injection,
+    });
+    let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+
+    Ok(json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": false
+    }))
 }

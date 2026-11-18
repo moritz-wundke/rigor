@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
 use crate::directive::EffectivePolicy;
 use crate::error::ProviderError;
@@ -67,4 +68,40 @@ pub trait LlmProvider: Send + Sync {
 
     /// Invokes a decision model to select a `RouterAction` given failed validation output.
     async fn decide(&self, req: DecideRequest) -> Result<RouterAction, ProviderError>;
+}
+
+/// Single deterministic gate outcome emitted during verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateEventInput {
+    pub session_id: Option<String>,
+    pub model_id: String,
+    pub path_pattern: String,
+    pub rule_id: String,
+    pub passed: bool,
+    pub attempt: u8,
+    pub hint_text: Option<String>,
+}
+
+/// Verified `(rejected, chosen)` repair pair captured when self-healing succeeds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepairTraceInput {
+    pub model_id: String,
+    pub path_pattern: String,
+    pub prompt: String,
+    pub rejected_output: String,
+    pub chosen_output: String,
+    pub diagnostics: Vec<ValidationIssue>,
+    pub attempts_to_fix: u8,
+}
+
+/// Decoupled telemetry & adaptive-hint interface so `ExecutionEngine` remains SQLite-free.
+pub trait TelemetrySink: Send + Sync {
+    /// Returns an optional compact adaptive-hint block for `(model_id, file_path)` before Attempt 0.
+    fn render_prompt_injection(&self, model_id: &str, file_path: Option<&str>) -> Option<String>;
+
+    /// Records deterministic rule outcomes for a validation attempt.
+    fn record_gate_events(&self, events: &[GateEventInput]);
+
+    /// Persists a verified repair trace when an initial failure is repaired on a subsequent pass.
+    fn record_repair_trace(&self, trace: &RepairTraceInput);
 }

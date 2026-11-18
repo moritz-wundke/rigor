@@ -6,17 +6,19 @@ use std::sync::Arc;
 use anyhow::{bail, Context, Result};
 use rigor_core::{
     parse_prompt_directive, resolve_effective_policy, ChatMessage, CredentialMap, EngineError,
-    ExecutionEngine, ExecutionRequest, RigorConfig, RigorLevel, Role, ValidationContext,
+    ExecutionEngine, ExecutionRequest, RigorConfig, RigorLevel, Role, TelemetrySink,
+    ValidationContext,
 };
 use rigor_providers::MultiProviderRouter;
 use rigor_validators::ValidatorRegistry;
 
-use crate::cli::{config_base_dir, RunArgs};
+use crate::cli::{config_base_dir, open_telemetry_store, RunArgs};
 
 /// Executes `rigor run <PROMPT>` end-to-end through `ExecutionEngine`.
 pub async fn execute(
     args: &RunArgs,
     config_path: Option<&Path>,
+    db_path: Option<&Path>,
     level_override: Option<RigorLevel>,
 ) -> Result<ExitCode> {
     let raw_prompt = load_prompt(args)?;
@@ -25,14 +27,18 @@ pub async fn execute(
     let cfg = RigorConfig::load(config_path)?;
     let policy = resolve_effective_policy(&cfg, level_override, prompt_directive);
 
+    let cwd = std::env::current_dir().ok();
     let validators = Arc::new(ValidatorRegistry::from_config_with_base(
         &cfg,
         config_base_dir(config_path),
     )?);
     let llm = Arc::new(MultiProviderRouter::new(cfg.clone())?);
-    let engine = ExecutionEngine::new(llm, validators);
+    let mut engine = ExecutionEngine::new(llm, validators);
+    if let Some(store) = open_telemetry_store(&cfg, db_path, cwd.as_deref())? {
+        let sink: Arc<dyn TelemetrySink> = store;
+        engine = engine.with_telemetry(sink, cfg.telemetry.capture_repair_pairs);
+    }
 
-    let cwd = std::env::current_dir().ok();
     let mut val_ctx = ValidationContext {
         workspace_root: cwd,
         ..Default::default()
@@ -52,12 +58,16 @@ pub async fn execute(
             println!("{}", res.output);
             if args.audit {
                 eprintln!(
-                    "[RIGOR {}] verified={} attempts={} escalated={} duration={}ms models={:?}",
+                    "[RIGOR {}] verified={} attempts={} escalated={} duration={}ms gate_us={} tokens={}/{} adaptive_hints={} models={:?}",
                     policy.level,
                     res.verified,
                     res.attempts,
                     res.escalated,
                     res.audit.duration_ms,
+                    res.audit.total_gate_overhead_us,
+                    res.audit.total_input_tokens,
+                    res.audit.total_output_tokens,
+                    res.audit.adaptive_hints_injected,
                     res.models_used
                 );
                 if !res.final_issues.is_empty() {

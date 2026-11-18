@@ -1,9 +1,12 @@
 //! CLI entrypoint, tracing initialization, and subcommand dispatch for `rigor`.
 
 mod cli;
+mod cmd_hook;
 mod cmd_init;
+mod cmd_install;
 mod cmd_proxy;
 mod cmd_run;
+mod cmd_telemetry;
 mod cmd_validate;
 mod mcp;
 
@@ -30,19 +33,33 @@ async fn main() -> ExitCode {
 
 async fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
     let cfg_path = cli.config.as_deref();
+    let db_path = cli.db.as_deref();
     match &cli.command {
         Commands::Init(args) => {
             cmd_init::execute(args)?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Validate(args) => cmd_validate::execute(args, cfg_path, cli.level).await,
-        Commands::Run(args) => cmd_run::execute(args, cfg_path, cli.level).await,
+        Commands::Run(args) => cmd_run::execute(args, cfg_path, db_path, cli.level).await,
         Commands::Proxy(args) => {
-            cmd_proxy::execute(args, cfg_path, cli.level).await?;
+            cmd_proxy::execute(args, cfg_path, db_path, cli.level).await?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Mcp(args) => {
-            mcp::execute(args, cfg_path, cli.level).await?;
+            mcp::execute(args, cfg_path, db_path, cli.level).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Hook(args) => cmd_hook::execute(args, cfg_path, db_path, cli.level).await,
+        Commands::Install(args) => {
+            cmd_install::execute(args)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Stats(args) => {
+            cmd_telemetry::execute_stats(args, cfg_path, db_path)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::ExportDataset(args) => {
+            cmd_telemetry::execute_export(args, cfg_path, db_path)?;
             Ok(ExitCode::SUCCESS)
         }
     }

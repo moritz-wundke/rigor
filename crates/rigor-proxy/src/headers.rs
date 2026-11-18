@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -19,6 +19,7 @@ pub struct RequestMeta {
     pub header_level: Option<RigorLevel>,
     pub fail_mode: Option<FailMode>,
     pub schema: Option<serde_json::Value>,
+    pub target_path: Option<PathBuf>,
 }
 
 /// Extracts BYOK credentials and `X-Rigor-*` override headers from incoming HTTP headers.
@@ -56,11 +57,35 @@ pub fn parse_request_meta(
         None => None,
     };
 
+    let target_path = match header_str(headers, "x-rigor-target-path")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let p = Path::new(raw);
+            if p.is_absolute()
+                || p.components().any(|c| {
+                    matches!(
+                        c,
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                    )
+                })
+            {
+                return Err(ProxyHttpError::bad_request(
+                    "invalid X-Rigor-Target-Path: must be a safe workspace-relative path",
+                ));
+            }
+            Some(p.to_path_buf())
+        }
+        None => None,
+    };
+
     Ok(RequestMeta {
         credentials,
         header_level,
         fail_mode,
         schema,
+        target_path,
     })
 }
 
@@ -105,6 +130,15 @@ pub fn attach_rigor_headers(headers: &mut HeaderMap, level: RigorLevel, res: &Ex
         headers,
         "x-rigor-escalated",
         if res.escalated { "true" } else { "false" },
+    );
+    insert_header(
+        headers,
+        "x-rigor-adaptive-hints",
+        if res.audit.adaptive_hints_injected {
+            "injected"
+        } else {
+            "none"
+        },
     );
 }
 

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::audit::{AttemptRecord, AuditReceipt};
+use crate::audit::{normalize_path_pattern, AttemptRecord, AuditReceipt};
 use crate::consensus::{run_l4_consensus, ConsensusOutcome};
 use crate::directive::EffectivePolicy;
 use crate::error::EngineError;
@@ -9,7 +9,10 @@ use crate::prompt_repair::{
     build_repair_message, error_signature, extract_original_prompt, format_issues,
 };
 use crate::secret::CredentialMap;
-use crate::traits::{DecideRequest, GenerateRequest, LlmProvider, ValidatorRunner};
+use crate::traits::{
+    DecideRequest, GateEventInput, GenerateRequest, LlmProvider, RepairTraceInput, TelemetrySink,
+    ValidatorRunner,
+};
 use crate::types::{
     ChatMessage, FailMode, RigorLevel, Role, RouterAction, ValidationContext, ValidationIssue,
 };
@@ -41,12 +44,30 @@ pub struct ExecutionResult {
 pub struct ExecutionEngine {
     llm: Arc<dyn LlmProvider>,
     validators: Arc<dyn ValidatorRunner>,
+    telemetry: Option<Arc<dyn TelemetrySink>>,
+    capture_repair_pairs: bool,
 }
 
 impl ExecutionEngine {
     /// Constructs a new `ExecutionEngine` backed by the given `LlmProvider` and `ValidatorRunner`.
     pub fn new(llm: Arc<dyn LlmProvider>, validators: Arc<dyn ValidatorRunner>) -> Self {
-        Self { llm, validators }
+        Self {
+            llm,
+            validators,
+            telemetry: None,
+            capture_repair_pairs: true,
+        }
+    }
+
+    /// Attaches an optional [`TelemetrySink`] for adaptive hints, gate metrics, and repair-pair capture.
+    pub fn with_telemetry(
+        mut self,
+        telemetry: Arc<dyn TelemetrySink>,
+        capture_repair_pairs: bool,
+    ) -> Self {
+        self.telemetry = Some(telemetry);
+        self.capture_repair_pairs = capture_repair_pairs;
+        self
     }
 
     /// Runs the request through the configured `RigorLevel` verification loop.
@@ -60,7 +81,20 @@ impl ExecutionEngine {
                 .await;
         }
 
+        let target_file_str = req
+            .validation_ctx_template
+            .file_path
+            .as_deref()
+            .and_then(|p| p.to_str())
+            .map(str::to_string);
+        let path_pattern = normalize_path_pattern(target_file_str.as_deref());
+
         let mut conversation = req.messages.clone();
+        let adaptive_hints_injected = self.inject_adaptive_hints(
+            &mut conversation,
+            &req.policy.models.generator,
+            target_file_str.as_deref(),
+        );
         let mut current_model = req.policy.models.generator.clone();
         let mut escalated = false;
         let mut models_used: Vec<String> = Vec::new();
@@ -68,6 +102,7 @@ impl ExecutionEngine {
         let mut per_attempt_issue_counts: Vec<usize> = Vec::new();
         let mut last_error_signature: Option<String> = None;
         let mut best_candidate: Option<(String, Vec<ValidationIssue>)> = None;
+        let mut first_failed: Option<(String, Vec<ValidationIssue>)> = None;
         let mut start_attempt: u8 = 0;
 
         if req.policy.level == RigorLevel::L4 {
@@ -75,13 +110,24 @@ impl ExecutionEngine {
                 &self.llm,
                 &self.validators,
                 &req,
+                &conversation,
+                adaptive_hints_injected,
                 started_at,
                 request_id.clone(),
                 timestamp_unix_ms,
             )
             .await?
             {
-                ConsensusOutcome::Resolved(res) => return Ok(res),
+                ConsensusOutcome::Resolved(res) => {
+                    self.emit_attempt_events(
+                        &req.policy.models.generator,
+                        &path_pattern,
+                        &req.policy.policy.validators,
+                        &[],
+                        0,
+                    );
+                    return Ok(res);
+                }
                 ConsensusOutcome::NeedsRepair(seed) => {
                     for m in seed.models_used {
                         push_unique(&mut models_used, m);
@@ -90,8 +136,16 @@ impl ExecutionEngine {
                     last_error_signature = Some(error_signature(&seed.issues));
                     let seed_issues = seed.issues.clone();
                     let seed_output = seed.output.clone();
+                    first_failed = Some((seed_output.clone(), seed_issues.clone()));
                     best_candidate = Some((seed.output, seed.issues));
                     attempt_records.push(seed.attempt_record);
+                    self.emit_attempt_events(
+                        &req.policy.models.generator,
+                        &path_pattern,
+                        &req.policy.policy.validators,
+                        &seed_issues,
+                        0,
+                    );
 
                     if req.policy.policy.max_retries == 0 {
                         return finish_exhausted(
@@ -105,6 +159,7 @@ impl ExecutionEngine {
                             started_at,
                             request_id,
                             timestamp_unix_ms,
+                            adaptive_hints_injected,
                         );
                     }
 
@@ -135,6 +190,7 @@ impl ExecutionEngine {
                             started_at,
                             request_id,
                             timestamp_unix_ms,
+                            adaptive_hints_injected,
                         );
                     }
                     start_attempt = 1;
@@ -166,6 +222,7 @@ impl ExecutionEngine {
                 val_ctx.schema_override = req.policy.schema.clone();
             }
 
+            let gate_start = Instant::now();
             let issues = match self
                 .validators
                 .validate_for_level(&req.policy, &val_ctx)
@@ -174,11 +231,36 @@ impl ExecutionEngine {
                 Ok(()) => Vec::new(),
                 Err(issues) => issues,
             };
+            let gate_overhead_us = gate_start.elapsed().as_micros() as u64;
+
+            self.emit_attempt_events(
+                &gen_resp.model_used,
+                &path_pattern,
+                &req.policy.policy.validators,
+                &issues,
+                attempt,
+            );
 
             let issue_count = issues.len();
             per_attempt_issue_counts.push(issue_count);
 
             if issues.is_empty() {
+                if attempt > 0 && self.capture_repair_pairs {
+                    if let (Some(telemetry), Some((rejected_output, diagnostics))) =
+                        (&self.telemetry, first_failed.take())
+                    {
+                        telemetry.record_repair_trace(&RepairTraceInput {
+                            model_id: gen_resp.model_used.clone(),
+                            path_pattern: path_pattern.clone(),
+                            prompt: extract_original_prompt(&req.messages),
+                            rejected_output,
+                            chosen_output: gen_resp.content.clone(),
+                            diagnostics,
+                            attempts_to_fix: attempt,
+                        });
+                    }
+                }
+
                 attempt_records.push(AttemptRecord {
                     attempt,
                     model: gen_resp.model_used,
@@ -186,6 +268,8 @@ impl ExecutionEngine {
                     issue_count: 0,
                     decision_action: None,
                     duration_ms: attempt_start.elapsed().as_millis() as u64,
+                    gate_overhead_us,
+                    usage: gen_resp.usage,
                     error_traces: None,
                 });
 
@@ -200,6 +284,7 @@ impl ExecutionEngine {
                     per_attempt_issue_counts,
                     attempt_records,
                     started_at,
+                    adaptive_hints_injected,
                 );
 
                 return Ok(ExecutionResult {
@@ -211,6 +296,10 @@ impl ExecutionEngine {
                     final_issues: Vec::new(),
                     audit,
                 });
+            }
+
+            if attempt == 0 && first_failed.is_none() {
+                first_failed = Some((gen_resp.content.clone(), issues.clone()));
             }
 
             let should_replace = best_candidate
@@ -234,6 +323,8 @@ impl ExecutionEngine {
                     issue_count,
                     decision_action: None,
                     duration_ms: attempt_start.elapsed().as_millis() as u64,
+                    gate_overhead_us,
+                    usage: gen_resp.usage,
                     error_traces,
                 });
 
@@ -248,6 +339,7 @@ impl ExecutionEngine {
                     started_at,
                     request_id,
                     timestamp_unix_ms,
+                    adaptive_hints_injected,
                 );
             }
 
@@ -275,6 +367,8 @@ impl ExecutionEngine {
                 issue_count,
                 decision_action: decision.action_label,
                 duration_ms: attempt_start.elapsed().as_millis() as u64,
+                gate_overhead_us,
+                usage: gen_resp.usage,
                 error_traces,
             });
 
@@ -291,6 +385,7 @@ impl ExecutionEngine {
                     started_at,
                     request_id,
                     timestamp_unix_ms,
+                    adaptive_hints_injected,
                 );
             }
         }
@@ -298,6 +393,50 @@ impl ExecutionEngine {
         Err(EngineError::Internal(
             "loop exited unexpectedly".to_string(),
         ))
+    }
+
+    fn inject_adaptive_hints(
+        &self,
+        conversation: &mut Vec<ChatMessage>,
+        model_id: &str,
+        file_path: Option<&str>,
+    ) -> bool {
+        let Some(ref telemetry) = self.telemetry else {
+            return false;
+        };
+        let Some(hints) = telemetry.render_prompt_injection(model_id, file_path) else {
+            return false;
+        };
+        if let Some(sys_msg) = conversation.iter_mut().find(|m| m.role == Role::System) {
+            sys_msg.content = format!("{hints}\n\n{}", sys_msg.content);
+        } else {
+            conversation.insert(0, ChatMessage::new(Role::System, hints));
+        }
+        true
+    }
+
+    fn emit_attempt_events(
+        &self,
+        model_id: &str,
+        path_pattern: &str,
+        configured_validators: &[String],
+        issues: &[ValidationIssue],
+        attempt: u8,
+    ) {
+        let Some(ref telemetry) = self.telemetry else {
+            return;
+        };
+        let events = build_gate_events(
+            None,
+            model_id,
+            path_pattern,
+            configured_validators,
+            issues,
+            attempt,
+        );
+        if !events.is_empty() {
+            telemetry.record_gate_events(&events);
+        }
     }
 
     async fn run_off_passthrough(
@@ -321,6 +460,10 @@ impl ExecutionEngine {
 
         let duration_ms = started_at.elapsed().as_millis() as u64;
         let models_used = vec![resp.model_used.clone()];
+        let (total_input_tokens, total_output_tokens) = resp
+            .usage
+            .map(|u| (u.input_tokens, u.output_tokens))
+            .unwrap_or((0, 0));
         let attempt_records = vec![AttemptRecord {
             attempt: 0,
             model: resp.model_used,
@@ -328,6 +471,8 @@ impl ExecutionEngine {
             issue_count: 0,
             decision_action: Some("bypass_off".to_string()),
             duration_ms,
+            gate_overhead_us: 0,
+            usage: resp.usage,
             error_traces: None,
         }];
 
@@ -344,6 +489,10 @@ impl ExecutionEngine {
             per_attempt_issue_counts: vec![0],
             attempt_records,
             duration_ms,
+            total_gate_overhead_us: 0,
+            total_input_tokens,
+            total_output_tokens,
+            adaptive_hints_injected: false,
         };
 
         Ok(ExecutionResult {
@@ -461,6 +610,7 @@ fn finish_exhausted(
     started_at: Instant,
     request_id: String,
     timestamp_unix_ms: u64,
+    adaptive_hints_injected: bool,
 ) -> Result<ExecutionResult, EngineError> {
     let (best_output, best_issues) = best_candidate.unwrap_or_default();
     let audit = build_audit(
@@ -474,6 +624,7 @@ fn finish_exhausted(
         per_attempt_issue_counts,
         attempt_records,
         started_at,
+        adaptive_hints_injected,
     );
 
     match req.policy.fail_mode {
@@ -507,6 +658,7 @@ fn finish_aborted(
     started_at: Instant,
     request_id: String,
     timestamp_unix_ms: u64,
+    adaptive_hints_injected: bool,
 ) -> Result<ExecutionResult, EngineError> {
     let (best_output, best_issues) = best_candidate.unwrap_or_default();
     let audit = build_audit(
@@ -520,6 +672,7 @@ fn finish_aborted(
         per_attempt_issue_counts,
         attempt_records,
         started_at,
+        adaptive_hints_injected,
     );
 
     match req.policy.fail_mode {
@@ -553,7 +706,20 @@ fn build_audit(
     per_attempt_issue_counts: Vec<usize>,
     attempt_records: Vec<AttemptRecord>,
     started_at: Instant,
+    adaptive_hints_injected: bool,
 ) -> AuditReceipt {
+    let total_gate_overhead_us = attempt_records
+        .iter()
+        .fold(0u64, |acc, r| acc.saturating_add(r.gate_overhead_us));
+    let (total_input_tokens, total_output_tokens) =
+        attempt_records.iter().fold((0u64, 0u64), |acc, r| {
+            let (i, o) = r
+                .usage
+                .map(|u| (u.input_tokens, u.output_tokens))
+                .unwrap_or((0, 0));
+            (acc.0.saturating_add(i), acc.1.saturating_add(o))
+        });
+
     AuditReceipt {
         request_id,
         timestamp_unix_ms,
@@ -567,6 +733,62 @@ fn build_audit(
         per_attempt_issue_counts,
         attempt_records,
         duration_ms: started_at.elapsed().as_millis() as u64,
+        total_gate_overhead_us,
+        total_input_tokens,
+        total_output_tokens,
+        adaptive_hints_injected,
+    }
+}
+
+/// Converts configured validator names + observed issues into per-rule [`GateEventInput`] records.
+pub fn build_gate_events(
+    session_id: Option<String>,
+    model_id: &str,
+    path_pattern: &str,
+    configured_validators: &[String],
+    issues: &[ValidationIssue],
+    attempt: u8,
+) -> Vec<GateEventInput> {
+    let mut rule_names: Vec<String> = Vec::new();
+    for v in configured_validators {
+        push_unique(&mut rule_names, v.clone());
+    }
+    for issue in issues {
+        push_unique(&mut rule_names, issue.validator.clone());
+    }
+
+    rule_names
+        .into_iter()
+        .map(|rule_id| {
+            let first_issue = issues.iter().find(|i| i.validator == rule_id);
+            let passed = first_issue.is_none();
+            let hint_text = first_issue.map(|i| {
+                let raw = match &i.path {
+                    Some(p) => format!("{p}: {}", i.message),
+                    None => i.message.clone(),
+                };
+                truncate_chars(&raw, 140)
+            });
+            GateEventInput {
+                session_id: session_id.clone(),
+                model_id: model_id.to_string(),
+                path_pattern: path_pattern.to_string(),
+                rule_id,
+                passed,
+                attempt,
+                hint_text,
+            }
+        })
+        .collect()
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let compact: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.chars().count() <= max_chars {
+        compact
+    } else {
+        let head: String = compact.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{head}...")
     }
 }
 

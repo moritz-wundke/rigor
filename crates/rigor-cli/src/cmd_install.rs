@@ -1,0 +1,451 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Map, Value};
+
+use crate::cli::InstallArgs;
+
+const ASSET_SKILL_MD: &str = include_str!("../../../assets/SKILL.md");
+const ASSET_CURSOR_RULE: &str = include_str!("../../../assets/cursor-rule.mdc");
+const ASSET_AGENTS_SNIPPET: &str = include_str!("../../../assets/agents-snippet.md");
+
+const RIGOR_START_MARKER: &str = "<!-- rigor:start -->";
+const RIGOR_END_MARKER: &str = "<!-- rigor:end -->";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteStatus {
+    Created,
+    Updated,
+    Unchanged,
+}
+
+impl WriteStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Updated => "updated",
+            Self::Unchanged => "unchanged",
+        }
+    }
+}
+
+struct PlannedWrite {
+    path: PathBuf,
+    content: String,
+    status: WriteStatus,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct InstallTargets {
+    claude: bool,
+    codex: bool,
+    cursor: bool,
+    gemini: bool,
+    mcp: bool,
+}
+
+/// Executes `rigor install` using the current working directory (and `$HOME` with `--global`).
+pub fn execute(args: &InstallArgs) -> Result<()> {
+    let cwd = std::env::current_dir().context("failed to determine current directory")?;
+    let home = if args.global {
+        Some(resolve_home_dir()?)
+    } else {
+        None
+    };
+    run_install(&cwd, home.as_deref(), args)
+}
+
+/// Runs installation planning & writing against explicit `project_root` and optional `global_home`.
+pub fn run_install(
+    project_root: &Path,
+    global_home: Option<&Path>,
+    args: &InstallArgs,
+) -> Result<()> {
+    let base_dir = global_home.unwrap_or(project_root);
+    let targets = resolve_targets(args, base_dir)?;
+
+    let mut plans: Vec<PlannedWrite> = Vec::new();
+
+    if targets.claude {
+        plans.push(plan_text_file(
+            base_dir.join(".claude/skills/rigor/SKILL.md"),
+            ASSET_SKILL_MD.to_string(),
+        )?);
+        plans.push(plan_claude_settings(
+            base_dir.join(".claude/settings.json"),
+        )?);
+    }
+
+    if targets.codex {
+        plans.push(plan_codex_hooks(base_dir.join(".codex/hooks.json"))?);
+        let agents_md_path = if global_home.is_some() {
+            base_dir.join(".codex/AGENTS.md")
+        } else {
+            project_root.join("AGENTS.md")
+        };
+        plans.push(plan_agents_markdown(agents_md_path)?);
+    }
+
+    if targets.cursor {
+        plans.push(plan_text_file(
+            base_dir.join(".cursor/rules/rigor.mdc"),
+            ASSET_CURSOR_RULE.to_string(),
+        )?);
+        plans.push(plan_cursor_hooks(base_dir.join(".cursor/hooks.json"))?);
+    }
+
+    if targets.gemini {
+        plans.push(plan_text_file(
+            base_dir.join(".gemini/skills/rigor/SKILL.md"),
+            ASSET_SKILL_MD.to_string(),
+        )?);
+        plans.push(plan_gemini_settings(
+            base_dir.join(".gemini/settings.json"),
+        )?);
+    }
+
+    if targets.mcp {
+        plans.push(plan_mcp_file(base_dir.join(".mcp.json"), "mcpServers")?);
+        if targets.cursor || base_dir.join(".cursor").is_dir() {
+            plans.push(plan_mcp_file(
+                base_dir.join(".cursor/mcp.json"),
+                "mcpServers",
+            )?);
+        }
+        if global_home.is_none() && project_root.join(".vscode").is_dir() {
+            plans.push(plan_mcp_file(
+                project_root.join(".vscode/mcp.json"),
+                "servers",
+            )?);
+        }
+    }
+
+    apply_plans(&plans, args.dry_run)
+}
+
+fn resolve_home_dir() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .context("could not resolve home directory from HOME/USERPROFILE")
+}
+
+fn resolve_targets(args: &InstallArgs, base_dir: &Path) -> Result<InstallTargets> {
+    if args.claude || args.codex || args.cursor || args.gemini || args.mcp {
+        return Ok(InstallTargets {
+            claude: args.claude,
+            codex: args.codex,
+            cursor: args.cursor,
+            gemini: args.gemini,
+            mcp: args.mcp,
+        });
+    }
+
+    if args.all {
+        let has_claude = base_dir.join(".claude").is_dir();
+        let has_codex = base_dir.join(".codex").is_dir() || base_dir.join("AGENTS.md").is_file();
+        let has_cursor = base_dir.join(".cursor").is_dir();
+        let has_gemini = base_dir.join(".gemini").is_dir();
+        let has_mcp = base_dir.join(".mcp.json").is_file() || base_dir.join(".vscode").is_dir();
+
+        if has_claude || has_codex || has_cursor || has_gemini || has_mcp {
+            return Ok(InstallTargets {
+                claude: has_claude,
+                codex: has_codex,
+                cursor: has_cursor,
+                gemini: has_gemini,
+                mcp: true,
+            });
+        }
+
+        return Ok(InstallTargets {
+            claude: true,
+            codex: true,
+            cursor: true,
+            gemini: true,
+            mcp: true,
+        });
+    }
+
+    bail!("specify at least one target flag (`--all`, `--claude`, `--codex`, `--cursor`, `--gemini`, or `--mcp`)")
+}
+
+fn apply_plans(plans: &[PlannedWrite], dry_run: bool) -> Result<()> {
+    for plan in plans {
+        if !dry_run && plan.status != WriteStatus::Unchanged {
+            if let Some(parent) = plan.path.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("failed to create `{}`", parent.display()))?;
+            }
+            fs::write(&plan.path, &plan.content)
+                .with_context(|| format!("failed to write `{}`", plan.path.display()))?;
+        }
+        let prefix = if dry_run { "[DRY-RUN] " } else { "[RIGOR] " };
+        eprintln!("{prefix}{} ({})", plan.path.display(), plan.status.label());
+    }
+    Ok(())
+}
+
+fn plan_text_file(path: PathBuf, content: String) -> Result<PlannedWrite> {
+    let status = if !path.exists() {
+        WriteStatus::Created
+    } else {
+        let existing = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read `{}`", path.display()))?;
+        if existing == content {
+            WriteStatus::Unchanged
+        } else {
+            WriteStatus::Updated
+        }
+    };
+    Ok(PlannedWrite {
+        path,
+        content,
+        status,
+    })
+}
+
+fn read_json_object(path: &Path) -> Result<Map<String, Value>> {
+    if !path.exists() {
+        return Ok(Map::new());
+    }
+    let raw =
+        fs::read_to_string(path).with_context(|| format!("failed to read `{}`", path.display()))?;
+    if raw.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    let val: Value = serde_json::from_str(&raw)
+        .with_context(|| format!("existing config `{}` is not valid JSON", path.display()))?;
+    match val {
+        Value::Object(map) => Ok(map),
+        _ => bail!("existing config `{}` must be a JSON object", path.display()),
+    }
+}
+
+fn ensure_object_field<'a>(
+    map: &'a mut Map<String, Value>,
+    key: &str,
+    path: &Path,
+) -> Result<&'a mut Map<String, Value>> {
+    let entry = map
+        .entry(key.to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    entry
+        .as_object_mut()
+        .with_context(|| format!("`{key}` in `{}` must be a JSON object", path.display()))
+}
+
+fn merge_hook_entry(
+    hooks: &mut Map<String, Value>,
+    event_key: &str,
+    new_entry: Value,
+    path: &Path,
+) -> Result<()> {
+    let arr_val = hooks
+        .entry(event_key.to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let arr = arr_val.as_array_mut().with_context(|| {
+        format!(
+            "`hooks.{event_key}` in `{}` must be an array",
+            path.display()
+        )
+    })?;
+
+    if let Some(existing) = arr.iter_mut().find(|item| entry_is_rigor_hook(item)) {
+        *existing = new_entry;
+    } else {
+        arr.push(new_entry);
+    }
+    Ok(())
+}
+
+fn entry_is_rigor_hook(item: &Value) -> bool {
+    if item
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.contains("rigor hook"))
+    {
+        return true;
+    }
+    if let Some(sub_hooks) = item.get("hooks").and_then(Value::as_array) {
+        return sub_hooks.iter().any(|h| {
+            h.get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.contains("rigor hook"))
+        });
+    }
+    false
+}
+
+fn serialize_json_plan(path: PathBuf, root: Map<String, Value>) -> Result<PlannedWrite> {
+    let mut rendered = serde_json::to_string_pretty(&Value::Object(root))?;
+    rendered.push('\n');
+    plan_text_file(path, rendered)
+}
+
+fn plan_claude_settings(path: PathBuf) -> Result<PlannedWrite> {
+    let mut root = read_json_object(&path)?;
+    let hooks = ensure_object_field(&mut root, "hooks", &path)?;
+
+    merge_hook_entry(
+        hooks,
+        "PostToolUse",
+        json!({
+            "matcher": "Write|Edit|MultiEdit",
+            "hooks": [{ "type": "command", "command": "rigor hook --agent claude post-tool" }]
+        }),
+        &path,
+    )?;
+    merge_hook_entry(
+        hooks,
+        "Stop",
+        json!({
+            "hooks": [{ "type": "command", "command": "rigor hook --agent claude stop" }]
+        }),
+        &path,
+    )?;
+    merge_hook_entry(
+        hooks,
+        "UserPromptSubmit",
+        json!({
+            "hooks": [{ "type": "command", "command": "rigor hook --agent claude user-prompt" }]
+        }),
+        &path,
+    )?;
+
+    serialize_json_plan(path, root)
+}
+
+fn plan_codex_hooks(path: PathBuf) -> Result<PlannedWrite> {
+    let mut root = read_json_object(&path)?;
+    let hooks = ensure_object_field(&mut root, "hooks", &path)?;
+
+    merge_hook_entry(
+        hooks,
+        "PreToolUse",
+        json!({
+            "matcher": "shell_command",
+            "hooks": [{ "type": "command", "command": "rigor hook --agent codex pre-tool" }]
+        }),
+        &path,
+    )?;
+    merge_hook_entry(
+        hooks,
+        "PostToolUse",
+        json!({
+            "matcher": "apply_patch",
+            "hooks": [{ "type": "command", "command": "rigor hook --agent codex post-tool" }]
+        }),
+        &path,
+    )?;
+    merge_hook_entry(
+        hooks,
+        "Stop",
+        json!({
+            "hooks": [{ "type": "command", "command": "rigor hook --agent codex stop" }]
+        }),
+        &path,
+    )?;
+
+    serialize_json_plan(path, root)
+}
+
+fn plan_cursor_hooks(path: PathBuf) -> Result<PlannedWrite> {
+    let mut root = read_json_object(&path)?;
+    root.entry("version".to_string())
+        .or_insert_with(|| json!(1));
+    let hooks = ensure_object_field(&mut root, "hooks", &path)?;
+
+    merge_hook_entry(
+        hooks,
+        "postToolUse",
+        json!({ "command": "rigor hook --agent cursor post-tool" }),
+        &path,
+    )?;
+    merge_hook_entry(
+        hooks,
+        "stop",
+        json!({ "command": "rigor hook --agent cursor stop" }),
+        &path,
+    )?;
+    merge_hook_entry(
+        hooks,
+        "beforeSubmitPrompt",
+        json!({ "command": "rigor hook --agent cursor user-prompt" }),
+        &path,
+    )?;
+
+    serialize_json_plan(path, root)
+}
+
+fn plan_gemini_settings(path: PathBuf) -> Result<PlannedWrite> {
+    let mut root = read_json_object(&path)?;
+    let hooks = ensure_object_field(&mut root, "hooks", &path)?;
+
+    merge_hook_entry(
+        hooks,
+        "AfterTool",
+        json!({
+            "matcher": "write_file|replace",
+            "hooks": [{ "type": "command", "command": "rigor hook --agent gemini post-tool" }]
+        }),
+        &path,
+    )?;
+    merge_hook_entry(
+        hooks,
+        "AfterAgent",
+        json!({
+            "hooks": [{ "type": "command", "command": "rigor hook --agent gemini stop" }]
+        }),
+        &path,
+    )?;
+
+    serialize_json_plan(path, root)
+}
+
+fn plan_mcp_file(path: PathBuf, servers_key: &str) -> Result<PlannedWrite> {
+    let mut root = read_json_object(&path)?;
+    let servers = ensure_object_field(&mut root, servers_key, &path)?;
+    servers.insert(
+        "rigor".to_string(),
+        json!({
+            "command": "rigor",
+            "args": ["mcp"]
+        }),
+    );
+    serialize_json_plan(path, root)
+}
+
+fn plan_agents_markdown(path: PathBuf) -> Result<PlannedWrite> {
+    let existing = if path.exists() {
+        fs::read_to_string(&path).with_context(|| format!("failed to read `{}`", path.display()))?
+    } else {
+        String::new()
+    };
+    let next = merge_agents_markdown(&existing, ASSET_AGENTS_SNIPPET);
+    plan_text_file(path, next)
+}
+
+fn merge_agents_markdown(existing: &str, snippet: &str) -> String {
+    let trimmed_snippet = snippet.trim();
+    if let Some(start_idx) = existing.find(RIGOR_START_MARKER) {
+        if let Some(rel_end) = existing[start_idx..].find(RIGOR_END_MARKER) {
+            let end_idx = start_idx + rel_end + RIGOR_END_MARKER.len();
+            let mut out = String::with_capacity(existing.len() + trimmed_snippet.len());
+            out.push_str(&existing[..start_idx]);
+            out.push_str(trimmed_snippet);
+            out.push_str(&existing[end_idx..]);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            return out;
+        }
+    }
+
+    if existing.trim().is_empty() {
+        return format!("{trimmed_snippet}\n");
+    }
+
+    format!("{}\n\n{trimmed_snippet}\n", existing.trim_end())
+}

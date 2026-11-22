@@ -1,0 +1,91 @@
+# Annotated Rigor Reference Configuration (`rigor.toml`)
+
+[default]
+# Default strictness level: off | L1 | L2 | L3 | L4
+level = "L2"
+# Behavior when max retries are exhausted: closed | open
+fail_mode = "closed"
+# Optional zero-secret JSONL audit receipt log
+# audit_log_path = ".rigor/audit.jsonl"
+
+[models]
+# Primary generator model (<provider>/<model>)
+generator = "anthropic/claude-sonnet-4-6"
+# Lightweight decision/router model used in L3/L4 and stuck-loop recovery
+decision = "anthropic/claude-haiku-4-5"
+# Stronger model invoked when escalating
+escalate = "anthropic/claude-opus-4-6"
+# Optional ordered failover models on HTTP 429 / 5xx
+fallback = ["openai/gpt-4o"]
+# Optional judge override for L4 consensus (defaults to `models.decision`)
+# judge = "openai/gpt-4o-mini"
+
+[providers.ollama]
+base_url = "http://localhost:11434/v1"
+flavor = "openai_compatible"
+
+[levels.L1]
+max_retries = 1
+use_decision_model = false
+validators = ["schema"]
+
+[levels.L2]
+max_retries = 3
+use_decision_model = false
+validators = ["schema", "ast", "rhai"]
+
+[levels.L3]
+max_retries = 4
+use_decision_model = true
+escalation_threshold = 2
+temperature = 0.0
+validators = ["schema", "ast", "rhai", "command"]
+
+[levels.L4]
+max_retries = 3
+consensus_samples = 3
+use_decision_model = true
+validators = ["schema", "ast", "rhai", "command"]
+
+[validators.schema]
+# Relative to rigor.toml / project root
+path = "./invoice.schema.json"
+strict_json = true
+
+[validators.ast]
+languages = ["rust", "python", "typescript", "sql", "json"]
+sql_allow_destructive = false
+
+[validators.rhai]
+script = """
+if output.currency == "EUR" && output.vat_rate == () {
+    throw "EUR invoices require an explicit vat_rate";
+}
+if output.total_amount < 0.0 {
+    throw "total_amount must be non-negative";
+}
+true
+"""
+max_operations = 50000
+max_depth = 32
+
+[validators.command]
+# Executed in L3/L4 and `rigor hook stop` when configured
+# cmd = "cargo check --message-format=json"
+timeout_ms = 5000
+
+# Optional sandboxed Wasm validator plugin (from custom build or `rigor distill`)
+# [validators.distilled_invariants]
+# wasm = "./.rigor/packs/custom-invariants.wasm"
+# max_fuel = 1000000
+# timeout_ms = 500
+
+[telemetry]
+enabled = true
+db_path = ".rigor/telemetry.db"
+capture_repair_pairs = true
+adaptive_hints_enabled = true
+adaptive_window_size = 30
+adaptive_min_samples = 5
+adaptive_fail_threshold = 0.40
+adaptive_max_hints = 3

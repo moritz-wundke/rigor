@@ -94,6 +94,18 @@ where
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|source| ProxyError::Bind { addr, source })?;
+    serve_listener_with_shutdown(listener, state, shutdown).await
+}
+
+/// Serves the Rigor HTTP proxy on a pre-bound `TcpListener` with graceful shutdown.
+pub async fn serve_listener_with_shutdown<F>(
+    listener: TcpListener,
+    state: ProxyState,
+    shutdown: F,
+) -> Result<(), ProxyError>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     let app = build_router(state);
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)

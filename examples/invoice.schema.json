@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Invoice",
+  "type": "object",
+  "required": ["total_amount", "currency"],
+  "properties": {
+    "total_amount": { "type": "number", "minimum": 0 },
+    "currency": { "type": "string", "enum": ["USD", "EUR", "GBP"] },
+    "vat_rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+  },
+  "additionalProperties": false
+}

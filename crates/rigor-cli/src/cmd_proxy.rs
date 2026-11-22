@@ -43,8 +43,13 @@ pub async fn execute(
     }
     let state = ProxyState::new(Arc::new(engine), Arc::new(cfg), reqwest::Client::new(), cwd);
 
-    eprintln!("[RIGOR] Hold-and-Verify HTTP/SSE proxy listening on http://{addr}");
-    rigor_proxy::serve_with_shutdown(addr, state, async {
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("failed to bind proxy listener on {addr}"))?;
+    let bound_addr = listener.local_addr()?;
+
+    eprintln!("[RIGOR] Hold-and-Verify HTTP/SSE proxy listening on http://{bound_addr}");
+    rigor_proxy::serve_listener_with_shutdown(listener, state, async {
         let _ = tokio::signal::ctrl_c().await;
         eprintln!("[RIGOR] Shutting down proxy...");
     })

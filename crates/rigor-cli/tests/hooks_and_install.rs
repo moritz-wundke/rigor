@@ -205,10 +205,16 @@ fn codex_cursor_and_gemini_payloads_normalize_identically() {
 #[test]
 fn user_prompt_updates_session_level_and_stop_guard_prevents_infinite_loop() {
     let dir = TempDir::new().unwrap();
-    // L2 does not run `command`; L3 runs `command` ("false", always fails) with max_retries = 2
+    let fail_cmd = if cfg!(windows) {
+        "cmd /C exit 1"
+    } else {
+        "false"
+    };
+    // L2 does not run `command`; L3 runs failing command with max_retries = 2
     std::fs::write(
         dir.path().join("rigor.toml"),
-        r#"
+        format!(
+            r#"
 [default]
 level = "L2"
 
@@ -221,8 +227,9 @@ max_retries = 2
 validators = ["command"]
 
 [validators.command]
-cmd = "false"
+cmd = "{fail_cmd}"
 "#,
+        ),
     )
     .unwrap();
 

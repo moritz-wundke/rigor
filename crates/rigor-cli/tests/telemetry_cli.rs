@@ -146,6 +146,9 @@ fn hook_fail_then_fix_populates_telemetry_stats_dataset_and_mcp_hints() {
     // 5. Trigger 4 more attempt-0 AST failures -> fail rate reaches 5/5 (100% >= 40%)
     //    and verify `rigor mcp` `get_adaptive_hints` activates!
     for i in 0..4 {
+        let _ = std::fs::remove_file(
+            std::env::temp_dir().join(format!("rigor-hook-{session}-{i}.json")),
+        );
         let extra = dir.path().join(format!("src/bad_{i}.rs"));
         std::fs::write(&extra, "fn oops( { }\n").unwrap();
         let res = run_hook(
@@ -159,9 +162,6 @@ fn hook_fail_then_fix_populates_telemetry_stats_dataset_and_mcp_hints() {
             }),
         );
         assert_eq!(res.status.code(), Some(2));
-        let _ = std::fs::remove_file(
-            std::env::temp_dir().join(format!("rigor-hook-{session}-{i}.json")),
-        );
     }
 
     let mut mcp = Command::new(rigor_bin())
@@ -199,6 +199,53 @@ fn hook_fail_then_fix_populates_telemetry_stats_dataset_and_mcp_hints() {
     let parsed: Value = serde_json::from_str(payload_text).unwrap();
     assert_eq!(parsed["status"], "active");
     assert_eq!(parsed["hints"][0]["rule_id"], "ast");
+
+    // 6. Repair remaining src/bad_*.rs files and run `rigor distill` CLI end-to-end
+    for i in 0..4 {
+        let extra = dir.path().join(format!("src/bad_{i}.rs"));
+        std::fs::write(&extra, format!("pub fn ok_{i}() -> i32 {{ {i} }}\n")).unwrap();
+        // Record matching repair pairs for `rigor distill`
+        let res = run_hook(
+            dir.path(),
+            &db_path,
+            &json!({
+                "session_id": format!("{session}-{i}"),
+                "hook_event_name": "PostToolUse",
+                "tool_name": "Write",
+                "tool_input": { "file_path": format!("src/bad_{i}.rs") }
+            }),
+        );
+        assert_eq!(res.status.code(), Some(0));
+        let _ = std::fs::remove_file(
+            std::env::temp_dir().join(format!("rigor-hook-{session}-{i}.json")),
+        );
+    }
+
+    let wasm_out = dir.path().join(".rigor/packs/custom-invariants.wasm");
+    let distill_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args([
+            "--db",
+            db_path.to_str().unwrap(),
+            "distill",
+            "--min-occurrences",
+            "3",
+            "--out",
+            wasm_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        distill_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&distill_out.stderr)
+    );
+    let distill_stderr = String::from_utf8_lossy(&distill_out.stderr);
+    assert!(
+        distill_stderr.contains("sha256:"),
+        "expected sha256 output, got: {distill_stderr}"
+    );
+    assert!(wasm_out.is_file());
 
     let _ = std::fs::remove_file(&state_file);
 }

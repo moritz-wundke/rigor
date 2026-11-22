@@ -7,8 +7,13 @@ license.workspace = true
 repository.workspace = true
 description = "Deterministic validators (JSON Schema, tree-sitter AST, SQL, Rhai, command) for Rigor"
 
+[features]
+default = ["wasm-plugins"]
+wasm-plugins = ["dep:extism"]
+
 [dependencies]
 async-trait.workspace = true
+extism = { workspace = true, optional = true }
 jsonschema.workspace = true
 rhai.workspace = true
 rigor-core.workspace = true
@@ -26,3 +31,4 @@ tree-sitter-typescript.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+wat.workspace = true

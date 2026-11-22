@@ -7,6 +7,8 @@ pub mod packs;
 pub mod rhai_rules;
 pub mod schema;
 pub mod sql;
+#[cfg(feature = "wasm-plugins")]
+pub mod wasm;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,8 @@ pub use packs::BuiltinPack;
 pub use rhai_rules::RhaiValidator;
 pub use schema::SchemaValidator;
 pub use sql::SqlValidator;
+#[cfg(feature = "wasm-plugins")]
+pub use wasm::{extract_custom_section_host, WasmValidator};
 
 /// Errors raised while constructing validators from `RigorConfig`.
 #[derive(Debug, Error)]
@@ -48,6 +52,9 @@ pub enum ValidatorInitError {
 
     #[error("failed to compile Rhai validator script: {message}")]
     RhaiCompile { message: String },
+
+    #[error("{message}")]
+    Wasm { message: String },
 }
 
 /// Registry holding configured deterministic validators keyed by name.
@@ -83,6 +90,15 @@ impl ValidatorRegistry {
 
         let cmd = CommandValidator::from_config(&cfg.validators.command);
         validators.insert("command".to_string(), Arc::new(cmd));
+
+        #[cfg(feature = "wasm-plugins")]
+        for (name, custom_cfg) in &cfg.validators.custom {
+            if let Some(wasm_path) = &custom_cfg.wasm {
+                let wasm_validator =
+                    WasmValidator::from_config(name, wasm_path, base_dir, custom_cfg)?;
+                validators.insert(name.clone(), Arc::new(wasm_validator));
+            }
+        }
 
         let sql_via_ast = cfg
             .validators

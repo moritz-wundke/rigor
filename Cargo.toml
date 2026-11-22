@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*"]
+members = ["crates/*", "rigor-bench"]
 resolver = "2"
 
 [workspace.package]
@@ -15,6 +15,7 @@ rigor-validators = { path = "crates/rigor-validators" }
 rigor-providers = { path = "crates/rigor-providers" }
 rigor-proxy = { path = "crates/rigor-proxy" }
 rigor-telemetry = { path = "crates/rigor-telemetry" }
+rigor-distill = { path = "crates/rigor-distill" }
 
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -39,6 +40,9 @@ tree-sitter-json = "0.24"
 sqlparser = "0.55"
 rhai = { version = "1", features = ["serde", "sync"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+extism = "~1.9"
+sha2 = "0.10"
+wat = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2", "charset"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

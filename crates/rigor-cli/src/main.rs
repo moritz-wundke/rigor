@@ -1,6 +1,7 @@
 //! CLI entrypoint, tracing initialization, and subcommand dispatch for `rigor`.
 
 mod cli;
+mod cmd_distill;
 mod cmd_hook;
 mod cmd_init;
 mod cmd_install;
@@ -60,6 +61,10 @@ async fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Commands::ExportDataset(args) => {
             cmd_telemetry::execute_export(args, cfg_path, db_path)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Distill(args) => {
+            cmd_distill::execute(args, cfg_path, db_path)?;
             Ok(ExitCode::SUCCESS)
         }
     }

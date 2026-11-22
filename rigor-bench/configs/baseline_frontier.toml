@@ -1,0 +1,8 @@
+[default]
+level = "off"
+fail_mode = "open"
+
+[models]
+generator = "anthropic/claude-opus-4-6"
+decision = "anthropic/claude-haiku-4-5"
+escalate = "anthropic/claude-opus-4-6"

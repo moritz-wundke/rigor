@@ -1,0 +1,25 @@
+[package]
+name = "rigor-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rigor-bench"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+rigor-core.workspace = true
+rigor-providers.workspace = true
+rigor-telemetry.workspace = true
+rigor-validators.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

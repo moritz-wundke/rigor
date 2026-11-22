@@ -14,9 +14,9 @@ pub mod types;
 
 pub use audit::{normalize_path_pattern, AttemptRecord, AuditReceipt};
 pub use config::{
-    AstConfig, CommandConfig, DefaultConfig, LevelPolicy, LevelsConfig, ModelsConfig,
-    PartialRigorConfig, ProviderConfig, ProviderFlavor, RhaiConfig, RigorConfig, SchemaConfig,
-    TelemetryConfig, ValidatorsConfig,
+    AstConfig, CommandConfig, CustomValidatorConfig, DefaultConfig, LevelPolicy, LevelsConfig,
+    ModelsConfig, PartialRigorConfig, ProviderConfig, ProviderFlavor, RhaiConfig, RigorConfig,
+    SchemaConfig, TelemetryConfig, ValidatorsConfig,
 };
 pub use directive::{
     parse_fail_mode_header, parse_level_header, parse_prompt_directive, parse_schema_override,

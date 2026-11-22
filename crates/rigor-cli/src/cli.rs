@@ -95,6 +95,9 @@ pub enum Commands {
 
     /// Export captured verified repair pairs as DPO or SFT JSONL dataset
     ExportDataset(ExportDatasetArgs),
+
+    /// Mine recurring repair traces from telemetry and emit a distilled Wasm rule pack
+    Distill(DistillArgs),
 }
 
 #[derive(Debug, Args)]
@@ -237,4 +240,23 @@ pub struct ExportDatasetArgs {
     /// Filter traces by violated rule name (case-insensitive substring)
     #[arg(long)]
     pub rule: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct DistillArgs {
+    /// Minimum recurring cluster occurrences to synthesize a rule
+    #[arg(long, default_value_t = 3)]
+    pub min_occurrences: usize,
+
+    /// Output path for the distilled .wasm pack
+    #[arg(long, default_value = ".rigor/packs/custom-invariants.wasm")]
+    pub out: PathBuf,
+
+    /// Logical pack & validator name in rigor.toml
+    #[arg(long, default_value = "distilled_invariants")]
+    pub pack_name: String,
+
+    /// Optional compiled rule-vm-guest.wasm template path
+    #[arg(long)]
+    pub base_wasm: Option<PathBuf>,
 }

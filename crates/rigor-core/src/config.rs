@@ -191,6 +191,39 @@ pub struct ValidatorsConfig {
     pub rhai: RhaiConfig,
     #[serde(default)]
     pub command: CommandConfig,
+    #[serde(flatten, default)]
+    pub custom: BTreeMap<String, CustomValidatorConfig>,
+}
+
+/// Custom plugin validator settings under `[validators.<name>]` (e.g. Wasm plugins).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomValidatorConfig {
+    pub wasm: Option<PathBuf>,
+    #[serde(default = "default_wasm_max_fuel")]
+    pub max_fuel: u64,
+    #[serde(default = "default_wasm_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub config: serde_json::Value,
+}
+
+impl Default for CustomValidatorConfig {
+    fn default() -> Self {
+        Self {
+            wasm: None,
+            max_fuel: default_wasm_max_fuel(),
+            timeout_ms: default_wasm_timeout_ms(),
+            config: serde_json::Value::Null,
+        }
+    }
+}
+
+const fn default_wasm_max_fuel() -> u64 {
+    1_000_000
+}
+
+const fn default_wasm_timeout_ms() -> u64 {
+    500
 }
 
 /// JSON Schema validator settings under `[validators.schema]`.
@@ -360,6 +393,16 @@ pub struct PartialValidatorsConfig {
     pub ast: Option<PartialAstConfig>,
     pub rhai: Option<PartialRhaiConfig>,
     pub command: Option<PartialCommandConfig>,
+    #[serde(flatten, default)]
+    pub custom: BTreeMap<String, PartialCustomValidatorConfig>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PartialCustomValidatorConfig {
+    pub wasm: Option<PathBuf>,
+    pub max_fuel: Option<u64>,
+    pub timeout_ms: Option<u64>,
+    pub config: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -532,6 +575,13 @@ impl RigorConfig {
                 override_opt!(self.validators.command.args, c.args);
                 override_opt!(self.validators.command.timeout_ms, c.timeout_ms);
                 override_some!(self.validators.command.working_dir, c.working_dir);
+            }
+            for (name, partial) in v.custom {
+                let entry = self.validators.custom.entry(name).or_default();
+                override_some!(entry.wasm, partial.wasm);
+                override_opt!(entry.max_fuel, partial.max_fuel);
+                override_opt!(entry.timeout_ms, partial.timeout_ms);
+                override_opt!(entry.config, partial.config);
             }
         }
 

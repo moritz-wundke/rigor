@@ -1,0 +1,15 @@
+[default]
+level = "L3"
+fail_mode = "closed"
+
+[models]
+generator = "anthropic/claude-haiku-4-5"
+decision = "anthropic/claude-haiku-4-5"
+escalate = "anthropic/claude-opus-4-6"
+
+[levels.L3]
+max_retries = 3
+use_decision_model = true
+escalation_threshold = 2
+temperature = 0.0
+validators = ["schema", "ast", "rhai"]

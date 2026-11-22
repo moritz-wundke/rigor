@@ -15,6 +15,7 @@ wasm-plugins = ["dep:extism"]
 async-trait.workspace = true
 extism = { workspace = true, optional = true }
 jsonschema.workspace = true
+regex.workspace = true
 rhai.workspace = true
 rigor-core.workspace = true
 serde.workspace = true
@@ -25,6 +26,7 @@ tokio.workspace = true
 tracing.workspace = true
 tree-sitter.workspace = true
 tree-sitter-json.workspace = true
+tree-sitter-c-sharp.workspace = true
 tree-sitter-python.workspace = true
 tree-sitter-rust.workspace = true
 tree-sitter-typescript.workspace = true

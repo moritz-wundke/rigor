@@ -106,7 +106,7 @@ pub struct InitArgs {
     #[arg(long)]
     pub force: bool,
 
-    /// Workspace preset (auto | generic | json | rust | python | typescript | sql | fintech)
+    /// Workspace preset (auto | generic | json | rust | python | typescript | sql | fintech | unity)
     #[arg(long, visible_alias = "template", default_value = "auto")]
     pub preset: String,
 }

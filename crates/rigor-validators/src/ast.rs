@@ -66,13 +66,14 @@ impl Validator for AstValidator {
     }
 }
 
-fn tree_sitter_language(lang: &str) -> Option<Language> {
+pub(crate) fn tree_sitter_language(lang: &str) -> Option<Language> {
     match lang {
         "rust" => Some(tree_sitter_rust::LANGUAGE.into()),
         "python" => Some(tree_sitter_python::LANGUAGE.into()),
         "typescript" => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
         "tsx" => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
         "json" => Some(tree_sitter_json::LANGUAGE.into()),
+        "c_sharp" => Some(tree_sitter_c_sharp::LANGUAGE.into()),
         _ => None,
     }
 }

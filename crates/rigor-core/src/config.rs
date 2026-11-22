@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ConfigError;
+use crate::kernel::ProcessStage;
 use crate::types::{FailMode, RigorLevel};
 
 /// Top-level resolved configuration for Rigor.
@@ -21,6 +22,8 @@ pub struct RigorConfig {
     pub validators: ValidatorsConfig,
     #[serde(default)]
     pub telemetry: TelemetryConfig,
+    #[serde(default)]
+    pub stages: Vec<ProcessStage>,
 }
 
 /// Global/default runtime behavior under `[default]`.
@@ -191,8 +194,30 @@ pub struct ValidatorsConfig {
     pub rhai: RhaiConfig,
     #[serde(default)]
     pub command: CommandConfig,
+    #[serde(default)]
+    pub arch_ast: ArchAstConfig,
     #[serde(flatten, default)]
     pub custom: BTreeMap<String, CustomValidatorConfig>,
+}
+
+/// Tree-sitter architectural S-expression pattern gate under `[validators.arch_ast]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchAstConfig {
+    #[serde(default)]
+    pub deny_patterns: Vec<ArchAstRuleConfig>,
+}
+
+/// A single S-expression rule evaluated by `TreeSitterGate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchAstRuleConfig {
+    pub id: String,
+    pub language: String,
+    pub query: String,
+    pub message: String,
+    #[serde(default)]
+    pub remediation_hint: Option<String>,
+    #[serde(default)]
+    pub fatal: bool,
 }
 
 /// Custom plugin validator settings under `[validators.<name>]` (e.g. Wasm plugins).
@@ -338,6 +363,7 @@ pub struct PartialRigorConfig {
     pub levels: Option<PartialLevelsConfig>,
     pub validators: Option<PartialValidatorsConfig>,
     pub telemetry: Option<PartialTelemetryConfig>,
+    pub stages: Option<Vec<ProcessStage>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -393,8 +419,14 @@ pub struct PartialValidatorsConfig {
     pub ast: Option<PartialAstConfig>,
     pub rhai: Option<PartialRhaiConfig>,
     pub command: Option<PartialCommandConfig>,
+    pub arch_ast: Option<PartialArchAstConfig>,
     #[serde(flatten, default)]
     pub custom: BTreeMap<String, PartialCustomValidatorConfig>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PartialArchAstConfig {
+    pub deny_patterns: Option<Vec<ArchAstRuleConfig>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -576,6 +608,9 @@ impl RigorConfig {
                 override_opt!(self.validators.command.timeout_ms, c.timeout_ms);
                 override_some!(self.validators.command.working_dir, c.working_dir);
             }
+            if let Some(aa) = v.arch_ast {
+                override_opt!(self.validators.arch_ast.deny_patterns, aa.deny_patterns);
+            }
             for (name, partial) in v.custom {
                 let entry = self.validators.custom.entry(name).or_default();
                 override_some!(entry.wasm, partial.wasm);
@@ -583,6 +618,10 @@ impl RigorConfig {
                 override_opt!(entry.timeout_ms, partial.timeout_ms);
                 override_opt!(entry.config, partial.config);
             }
+        }
+
+        if let Some(stages) = overlay.stages {
+            self.stages = stages;
         }
 
         if let Some(t) = overlay.telemetry {

@@ -28,7 +28,7 @@ cargo build --release --bin rigor
 
 ```bash
 rigor init --preset auto
-# Presets: auto | generic | json | rust | python | typescript | sql | fintech
+# Presets: auto | generic | json | rust | python | typescript | sql | fintech | unity
 ```
 
 This creates `rigor.toml` and `schemas/output.schema.json`. Reference configuration and schema examples live in [examples/rigor.toml](examples/rigor.toml) and [examples/invoice.schema.json](examples/invoice.schema.json).
@@ -110,7 +110,7 @@ Rigor **never** logs or writes API keys or auth headers to `stdout`, `stderr`, a
 
 | Command | Purpose |
 | --- | --- |
-| `rigor init [--preset auto\|generic\|json\|rust\|python\|typescript\|sql\|fintech] [--force]` | Scaffold starter `rigor.toml` and `schemas/output.schema.json` |
+| `rigor init [--preset auto\|generic\|json\|rust\|python\|typescript\|sql\|fintech\|unity] [--force]` | Scaffold starter `rigor.toml` and `schemas/output.schema.json` |
 | `rigor validate\|check [--file <PATH> \| --stdin] [--schema <PATH>] [--lang <LANG>] [--json] [--hook-style]` | Offline deterministic validation (exit `1`, or `2` with `--hook-style`) |
 | `rigor run [<PROMPT> \| --prompt-file <PATH>] [--audit]` | Execute a prompt through `ExecutionEngine` |
 | `rigor proxy [--host <HOST>] [--port <PORT>] [--bind <HOST:PORT>]` | Start Hold-and-Verify HTTP/SSE reverse proxy |

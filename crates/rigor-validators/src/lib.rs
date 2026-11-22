@@ -1,12 +1,17 @@
 //! Deterministic validation plugins and registry for Rigor.
 
+pub mod arch_ast;
 pub mod ast;
 pub mod command;
 pub mod extract;
 pub mod packs;
 pub mod rhai_rules;
 pub mod schema;
+pub mod secrets_pii;
 pub mod sql;
+pub mod unity_asmdef;
+pub mod unity_csharp;
+pub mod unity_separation;
 #[cfg(feature = "wasm-plugins")]
 pub mod wasm;
 
@@ -20,13 +25,18 @@ use rigor_core::{
 };
 use thiserror::Error;
 
+pub use arch_ast::TreeSitterGate;
 pub use ast::AstValidator;
 pub use command::CommandValidator;
 pub use extract::{extract_code_blocks, extract_json_candidate, CodeBlock};
-pub use packs::BuiltinPack;
+pub use packs::{BuiltinPack, UnityArchitecturePack};
 pub use rhai_rules::RhaiValidator;
 pub use schema::SchemaValidator;
+pub use secrets_pii::{PiiValidator, SecretsValidator, SecurityCombinedValidator};
 pub use sql::SqlValidator;
+pub use unity_asmdef::UnityAsmdefGate;
+pub use unity_csharp::UnityCSharpGate;
+pub use unity_separation::UnitySeparationGate;
 #[cfg(feature = "wasm-plugins")]
 pub use wasm::{extract_custom_section_host, WasmValidator};
 
@@ -90,6 +100,9 @@ impl ValidatorRegistry {
 
         let cmd = CommandValidator::from_config(&cfg.validators.command);
         validators.insert("command".to_string(), Arc::new(cmd));
+
+        let arch_ast = TreeSitterGate::from_config(&cfg.validators.arch_ast);
+        validators.insert("arch_ast".to_string(), Arc::new(arch_ast));
 
         #[cfg(feature = "wasm-plugins")]
         for (name, custom_cfg) in &cfg.validators.custom {

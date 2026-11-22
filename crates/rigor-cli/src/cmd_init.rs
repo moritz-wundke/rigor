@@ -76,7 +76,9 @@ fn resolve_preset(dir: &Path, raw: &str) -> Result<&'static str> {
     let lower = raw.trim().to_ascii_lowercase();
     match lower.as_str() {
         "auto" => {
-            if dir.join("Cargo.toml").exists() {
+            if dir.join("ProjectSettings").join("ProjectVersion.txt").exists() {
+                Ok("unity")
+            } else if dir.join("Cargo.toml").exists() {
                 Ok("rust")
             } else if dir.join("pyproject.toml").exists() || dir.join("requirements.txt").exists() {
                 Ok("python")
@@ -93,8 +95,9 @@ fn resolve_preset(dir: &Path, raw: &str) -> Result<&'static str> {
         "typescript" | "ts" => Ok("typescript"),
         "sql" => Ok("sql"),
         "fintech" => Ok("fintech"),
+        "unity" => Ok("unity"),
         other => bail!(
-            "unknown preset `{other}`; expected auto|generic|json|rust|python|typescript|sql|fintech"
+            "unknown preset `{other}`; expected auto|generic|json|rust|python|typescript|sql|fintech|unity"
         ),
     }
 }
@@ -151,6 +154,13 @@ true
             true,
             FINTECH_INVOICE_SCHEMA,
         ),
+        "unity" => (
+            r#"["c_sharp", "json"]"#,
+            r#"# cmd = "dotnet build""#,
+            "# script = \"true\"",
+            false,
+            DEFAULT_OUTPUT_SCHEMA,
+        ),
         _ => (
             r#"["rust", "typescript", "python", "sql", "json"]"#,
             r#"# cmd = "cargo check --message-format=json""#,
@@ -158,6 +168,18 @@ true
             false,
             DEFAULT_OUTPUT_SCHEMA,
         ),
+    };
+
+    let (l2_validators, l3_validators) = if preset == "unity" {
+        (
+            r#"["unity-architecture", "ast", "secrets-scan"]"#,
+            r#"["unity-architecture", "ast", "secrets-scan", "command"]"#,
+        )
+    } else {
+        (
+            r#"["schema", "ast", "rhai"]"#,
+            r#"["schema", "ast", "rhai", "command"]"#,
+        )
     };
 
     let toml = format!(
@@ -180,20 +202,20 @@ validators = ["schema"]
 [levels.L2]
 max_retries = 3
 use_decision_model = false
-validators = ["schema", "ast", "rhai"]
+validators = {l2_validators}
 
 [levels.L3]
 max_retries = 4
 use_decision_model = true
 escalation_threshold = 2
 temperature = 0.0
-validators = ["schema", "ast", "rhai", "command"]
+validators = {l3_validators}
 
 [levels.L4]
 max_retries = 3
 consensus_samples = 3
 use_decision_model = true
-validators = ["schema", "ast", "rhai", "command"]
+validators = {l3_validators}
 
 [validators.schema]
 path = "./schemas/output.schema.json"

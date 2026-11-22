@@ -58,6 +58,24 @@ fn cli_init_creates_config_and_refuses_overwrite_without_force() {
     assert!(auto_out.status.success());
     let auto_toml = std::fs::read_to_string(auto_dir.path().join("rigor.toml")).unwrap();
     assert!(auto_toml.contains("preset: rust"));
+
+    // Auto-detection picks unity when ProjectSettings/ProjectVersion.txt is present
+    let unity_dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(unity_dir.path().join("ProjectSettings")).unwrap();
+    std::fs::write(
+        unity_dir.path().join("ProjectSettings/ProjectVersion.txt"),
+        "m_EditorVersion: 6000.0.1f1\n",
+    )
+    .unwrap();
+    let unity_out = Command::new(rigor_bin())
+        .current_dir(unity_dir.path())
+        .args(["init", "--preset", "auto"])
+        .output()
+        .unwrap();
+    assert!(unity_out.status.success());
+    let unity_toml = std::fs::read_to_string(unity_dir.path().join("rigor.toml")).unwrap();
+    assert!(unity_toml.contains("preset: unity"));
+    assert!(unity_toml.contains("unity-architecture"));
 }
 
 #[test]

@@ -125,10 +125,16 @@ impl<'de> Deserialize<'de> for FailMode {
 pub struct ValidationIssue {
     /// Name of the validator that emitted this issue (e.g., `"schema"`, `"ast"`, `"sql"`, `"rhai"`, `"command"`).
     pub validator: String,
+    /// Optional fine-grained rule identifier (e.g., `"SEC001"`, `"UNITY_GC_ALLOC"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
     /// Optional location pointer such as JSON pointer `/items/0/price` or `file:line:col`.
     pub path: Option<String>,
     /// Human- and model-readable description of the validation failure.
     pub message: String,
+    /// Optional actionable fix guidance for repair loops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation_hint: Option<String>,
     /// Whether this issue is fatal (cannot be auto-repaired by simple formatting tweaks).
     pub fatal: bool,
 }
@@ -143,10 +149,24 @@ impl ValidationIssue {
     ) -> Self {
         Self {
             validator: validator.into(),
+            rule_id: None,
             path,
             message: message.into(),
+            remediation_hint: None,
             fatal,
         }
+    }
+
+    /// Attaches a fine-grained rule identifier to this issue.
+    pub fn with_rule_id(mut self, rule_id: impl Into<String>) -> Self {
+        self.rule_id = Some(rule_id.into());
+        self
+    }
+
+    /// Attaches an actionable remediation hint to this issue.
+    pub fn with_remediation_hint(mut self, hint: impl Into<String>) -> Self {
+        self.remediation_hint = Some(hint.into());
+        self
     }
 }
 

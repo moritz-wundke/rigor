@@ -20,6 +20,7 @@ pub fn normalize_language(tag: &str) -> String {
         "ts" | "typescript" => "typescript".to_string(),
         "tsx" => "tsx".to_string(),
         "json" | "jsonc" => "json".to_string(),
+        "cs" | "csharp" | "c#" | "c_sharp" => "c_sharp".to_string(),
         "sql" | "postgres" | "postgresql" | "sqlite" | "mysql" => "sql".to_string(),
         other => other.to_string(),
     }

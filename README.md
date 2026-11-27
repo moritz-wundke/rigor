@@ -17,14 +17,21 @@ Instead of hoping prompts like *"please output valid JSON and follow all rules"*
 
 ## Quickstart
 
-### Build & Install Locally
+> **Full Guides:**
+> - **[Installation, Getting Started & 5-Minute End-to-End Guide](docs/GETTING_STARTED.md)**
+> - **[Workflow Friction & Onboarding Improvement Notes](docs/WORKFLOW_IMPROVEMENTS.md)**
+
+### 1. Build & Install Locally
 
 ```bash
+# Install `rigor` into ~/.cargo/bin (recommended so `rigor` is on your PATH):
+cargo install --path crates/rigor-cli
+
+# Or build a standalone release binary at ./target/release/rigor:
 cargo build --release --bin rigor
-# Binary located at ./target/release/rigor
 ```
 
-### Initialize a Workspace
+### 2. Initialize a Workspace
 
 ```bash
 rigor init --preset auto
@@ -33,7 +40,7 @@ rigor init --preset auto
 
 This creates `rigor.toml` and `schemas/output.schema.json`. Reference configuration and schema examples live in [examples/rigor.toml](examples/rigor.toml) and [examples/invoice.schema.json](examples/invoice.schema.json).
 
-### Install Cross-Agent Hooks, Skills, Rules & MCP
+### 3. Install Cross-Agent Hooks, Skills, Rules & MCP
 
 ```bash
 # Auto-detect existing agent configs (or install all integrations)
@@ -46,9 +53,14 @@ rigor install --all --dry-run
 rigor install --claude --codex --cursor --gemini --mcp
 ```
 
-### Run the Hold-and-Verify Proxy
+### 4. Validate Offline or Run the Hold-and-Verify Proxy
 
 ```bash
+# Offline deterministic check (<1ms, zero API keys required)
+echo '{"total_amount": 120.0, "currency": "EUR", "vat_rate": 0.19}' \
+  | rigor validate --stdin --lang json
+
+# Start the Hold-and-Verify HTTP/SSE proxy
 rigor proxy --host 127.0.0.1 --port 8787
 # Ephemeral port mode:
 rigor proxy --port 0

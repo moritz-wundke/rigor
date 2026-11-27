@@ -3,7 +3,8 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 
-use crate::cli::InitArgs;
+use crate::cli::{InitArgs, InstallArgs};
+use crate::cmd_install;
 
 const DEFAULT_OUTPUT_SCHEMA: &str = r#"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -29,7 +30,47 @@ const FINTECH_INVOICE_SCHEMA: &str = r#"{
 /// Executes `rigor init` in the current working directory.
 pub fn execute(args: &InitArgs) -> Result<()> {
     let cwd = std::env::current_dir().context("failed to determine current directory")?;
-    run_init_in(&cwd, &args.preset, args.force)
+    run_init_in(&cwd, &args.preset, args.force)?;
+
+    if args.install {
+        let install_args = InstallArgs {
+            all: true,
+            ..Default::default()
+        };
+        cmd_install::run_install(&cwd, None, &install_args)?;
+        ensure_gitignore_entry(&cwd, ".rigor/")?;
+        eprintln!(
+            "\nNext steps:\n  1. rigor doctor                  # Verify config, binaries & provider keys\n  2. rigor validate <path>         # Run offline deterministic validation\n  3. rigor proxy                   # Start Hold-and-Verify HTTP/SSE proxy on :8787"
+        );
+    } else {
+        eprintln!(
+            "\nNext steps:\n  1. rigor install                 # Wire up Claude, Cursor, Codex, Gemini & MCP hooks\n  2. rigor validate <path>         # Run offline deterministic validation\n  3. rigor doctor                  # Verify config, binaries & provider keys"
+        );
+    }
+    Ok(())
+}
+
+fn ensure_gitignore_entry(dir: &Path, entry: &str) -> Result<()> {
+    let path = dir.join(".gitignore");
+    let existing = if path.exists() {
+        fs::read_to_string(&path).with_context(|| format!("failed to read `{}`", path.display()))?
+    } else {
+        String::new()
+    };
+
+    if existing.lines().any(|line| line.trim() == entry) {
+        return Ok(());
+    }
+
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(entry);
+    updated.push('\n');
+    fs::write(&path, updated).with_context(|| format!("failed to write `{}`", path.display()))?;
+    eprintln!("[RIGOR] Added `{entry}` to `{}`", path.display());
+    Ok(())
 }
 
 /// Scaffolds `rigor.toml` and `schemas/output.schema.json` inside `dir`.
@@ -170,6 +211,12 @@ true
         ),
     };
 
+    let schema_path_line = if matches!(preset, "json" | "fintech") {
+        r#"path = "./schemas/output.schema.json""#
+    } else {
+        r#"# path = "./schemas/output.schema.json""#
+    };
+
     let (l2_validators, l3_validators) = if preset == "unity" {
         (
             r#"["unity-architecture", "ast", "secrets-scan"]"#,
@@ -218,7 +265,7 @@ use_decision_model = true
 validators = {l3_validators}
 
 [validators.schema]
-path = "./schemas/output.schema.json"
+{schema_path_line}
 strict_json = {strict_json}
 
 [validators.ast]

@@ -362,3 +362,128 @@ fn cli_mcp_stdio_handles_initialize_list_verify_and_traversal_guard() {
         serde_json::from_str(lines[9]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(hints_body["status"], "nominal");
 }
+
+#[test]
+fn seamless_onboarding_init_install_positional_validate_stats_and_doctor() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"demo\"\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/ok.rs"), "pub fn ok() -> i32 { 42 }\n").unwrap();
+    std::fs::write(dir.path().join("src/bad.rs"), "pub fn bad( -> i32 { }\n").unwrap();
+
+    // 1. `rigor init --install` scaffolds rust preset, wires agent hooks, and updates .gitignore
+    let init_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["init", "--install"])
+        .output()
+        .unwrap();
+    assert!(
+        init_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    assert!(dir.path().join("rigor.toml").is_file());
+    assert!(dir.path().join(".claude/settings.json").is_file());
+    assert!(dir.path().join(".mcp.json").is_file());
+    let gitignore = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    assert!(gitignore.lines().any(|l| l.trim() == ".rigor/"));
+    assert!(String::from_utf8_lossy(&init_out.stderr).contains("Next steps:"));
+
+    // 2. Positional `rigor validate src/ok.rs` passes without false JSON Schema failure
+    let ok_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", "src/ok.rs"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ok_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    // 3. Positional `rigor validate src/bad.rs` catches AST syntax error and records telemetry
+    let bad_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", "src/bad.rs"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_out.status.code(), Some(1));
+    let bad_stderr = String::from_utf8_lossy(&bad_out.stderr);
+    assert!(bad_stderr.contains("[ast]"), "stderr: {bad_stderr}");
+    assert!(!bad_stderr.contains("[schema]"), "stderr: {bad_stderr}");
+
+    // 4. Piped stdin works without explicit `--stdin` flag
+    let mut piped = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", "--lang", "sql"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    piped
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"DROP TABLE users;\n")
+        .unwrap();
+    let piped_out = piped.wait_with_output().unwrap();
+    assert_eq!(piped_out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&piped_out.stderr).contains("[sql]"));
+
+    // 5. `rigor stats` reflects telemetry recorded by `rigor validate`
+    let stats_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["stats", "--json"])
+        .output()
+        .unwrap();
+    assert!(stats_out.status.success());
+    let stats_json: Value = serde_json::from_slice(&stats_out.stdout).unwrap();
+    let rules = stats_json["rules"].as_array().unwrap();
+    assert!(
+        rules.iter().any(|r| r["rule_id"] == "ast"),
+        "expected ast telemetry from validate, got: {stats_json}"
+    );
+
+    // 6. `rigor install --dry-run` works with no target flags (defaults to auto-detect)
+    let install_dry = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["install", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        install_dry.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&install_dry.stderr)
+    );
+
+    // 7. `rigor doctor --json` succeeds on a healthy workspace and fails on a missing schema
+    let doctor_ok = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        doctor_ok.status.code(),
+        Some(0),
+        "stdout: {}",
+        String::from_utf8_lossy(&doctor_ok.stdout)
+    );
+    let doc_json: Value = serde_json::from_slice(&doctor_ok.stdout).unwrap();
+    assert_eq!(doc_json["healthy"], true);
+
+    std::fs::write(
+        dir.path().join("rigor.toml"),
+        "[validators.schema]\npath = \"./schemas/does-not-exist.json\"\n",
+    )
+    .unwrap();
+    let doctor_err = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(doctor_err.status.code(), Some(1));
+    let doc_err_json: Value = serde_json::from_slice(&doctor_err.stdout).unwrap();
+    assert_eq!(doc_err_json["healthy"], false);
+}

@@ -1,4 +1,7 @@
-.PHONY: test lint bench-mock bench-free bench-cloud
+.PHONY: install test lint bench-mock bench-free bench-cloud
+
+install:
+	cargo install --path crates/rigor-cli
 
 test:
 	cargo test --workspace --offline

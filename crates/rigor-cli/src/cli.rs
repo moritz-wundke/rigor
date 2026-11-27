@@ -98,6 +98,9 @@ pub enum Commands {
 
     /// Mine recurring repair traces from telemetry and emit a distilled Wasm rule pack
     Distill(DistillArgs),
+
+    /// Check rigor.toml, validator binaries, provider credentials, and installed agent hooks
+    Doctor(DoctorArgs),
 }
 
 #[derive(Debug, Args)]
@@ -109,15 +112,23 @@ pub struct InitArgs {
     /// Workspace preset (auto | generic | json | rust | python | typescript | sql | fintech | unity)
     #[arg(long, visible_alias = "template", default_value = "auto")]
     pub preset: String,
+
+    /// Also install detected agent hooks/MCP configs and add `.rigor/` to `.gitignore`
+    #[arg(long)]
+    pub install: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct ValidateArgs {
+    /// Positional file path to validate (shorthand for `--file <PATH>`)
+    #[arg(value_name = "FILE", conflicts_with_all = ["file", "stdin"])]
+    pub target: Option<PathBuf>,
+
     /// File path to validate
     #[arg(long, conflicts_with = "stdin")]
     pub file: Option<PathBuf>,
 
-    /// Read candidate payload from stdin
+    /// Read candidate payload from stdin (auto-detected when stdin is piped)
     #[arg(long)]
     pub stdin: bool,
 
@@ -125,7 +136,7 @@ pub struct ValidateArgs {
     #[arg(long)]
     pub schema: Option<PathBuf>,
 
-    /// Explicit language hint (rust | python | typescript | sql | json)
+    /// Explicit language hint (rust | python | typescript | sql | json | c_sharp)
     #[arg(long)]
     pub lang: Option<String>,
 
@@ -136,6 +147,10 @@ pub struct ValidateArgs {
     /// Exit with code 2 (Claude/Cursor hook blocking convention) on validation failure
     #[arg(long)]
     pub hook_style: bool,
+
+    /// Disable recording gate telemetry to `.rigor/telemetry.db` for this check
+    #[arg(long)]
+    pub no_telemetry: bool,
 }
 
 #[derive(Debug, Args)]
@@ -185,9 +200,9 @@ pub struct HookArgs {
     pub event: String,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub struct InstallArgs {
-    /// Auto-detect existing agent directories or install all supported integrations
+    /// Auto-detect existing agent directories or install all supported integrations (default when no target flags are given)
     #[arg(long)]
     pub all: bool,
 
@@ -259,4 +274,11 @@ pub struct DistillArgs {
     /// Optional compiled rule-vm-guest.wasm template path
     #[arg(long)]
     pub base_wasm: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Emit machine-readable JSON diagnostics report
+    #[arg(long)]
+    pub json: bool,
 }

@@ -1,8 +1,9 @@
 # Workflow Friction & Seamless Onboarding Improvement Notes
 
-During the end-to-end walkthrough of `rigor init` -> `rigor install` -> `rigor validate` -> `rigor hook` -> `rigor stats`, we identified **7 high-impact workflow friction points** that currently require workarounds or add unnecessary steps for a new user.
+During the end-to-end walkthrough of `rigor init` -> `rigor install` -> `rigor validate` -> `rigor hook` -> `rigor stats`, we identified **7 high-impact workflow friction points** that added unnecessary steps for a new user.
 
-Addressing these will make the 5-minute onboarding flow genuinely zero-friction.
+> [!NOTE]
+> **Status:** All 7 improvements below have been implemented!
 
 ---
 

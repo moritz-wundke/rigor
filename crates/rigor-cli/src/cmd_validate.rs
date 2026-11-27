@@ -1,22 +1,28 @@
 use std::fs;
-use std::io::Read;
+use std::io::{IsTerminal, Read};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use rigor_core::{resolve_effective_policy, RigorConfig, RigorLevel, ValidationContext};
+use rigor_core::{
+    build_gate_events, normalize_path_pattern, resolve_effective_policy, RigorConfig, RigorLevel,
+    ValidationContext,
+};
 use rigor_validators::ValidatorRegistry;
 use serde_json::json;
 
-use crate::cli::{config_base_dir, ValidateArgs};
+use crate::cli::{config_base_dir, open_telemetry_store, ValidateArgs};
 
 /// Executes `rigor validate` / `rigor check` and returns the explicit process `ExitCode`.
 pub async fn execute(
     args: &ValidateArgs,
-    config_path: Option<&std::path::Path>,
+    config_path: Option<&Path>,
+    db_path: Option<&Path>,
     level_override: Option<RigorLevel>,
 ) -> Result<ExitCode> {
-    let candidate = read_candidate(args)?;
+    let target_file = resolved_file_path(args);
+    let candidate = read_candidate(args, target_file.as_deref())?;
     let cfg = RigorConfig::load(config_path)?;
     let mut policy = resolve_effective_policy(&cfg, level_override, None);
 
@@ -35,8 +41,8 @@ pub async fn execute(
     let ctx = ValidationContext {
         candidate,
         language: args.lang.clone(),
-        file_path: args.file.clone(),
-        workspace_root: cwd,
+        file_path: target_file.clone(),
+        workspace_root: cwd.clone(),
         schema_override,
         content_type: None,
     };
@@ -45,6 +51,33 @@ pub async fn execute(
     let started = Instant::now();
     let result = registry.validate_for_level(&policy, &ctx).await;
     let elapsed_us = started.elapsed().as_micros();
+
+    if !args.no_telemetry && policy.level != RigorLevel::Off {
+        if let Ok(Some(store)) = open_telemetry_store(&cfg, db_path, cwd.as_deref()) {
+            let rel_or_raw = target_file
+                .as_deref()
+                .and_then(|p| {
+                    cwd.as_deref()
+                        .and_then(|root| p.strip_prefix(root).ok())
+                        .or(Some(p))
+                })
+                .and_then(|p| p.to_str());
+            let path_pattern = normalize_path_pattern(rel_or_raw);
+            let issues_slice = match &result {
+                Ok(()) => &[][..],
+                Err(issues) => issues.as_slice(),
+            };
+            let events = build_gate_events(
+                None,
+                &cfg.models.generator,
+                &path_pattern,
+                &policy.policy.validators,
+                issues_slice,
+                0,
+            );
+            let _ = store.record_gate_events(&events);
+        }
+    }
 
     match result {
         Ok(()) => {
@@ -93,17 +126,21 @@ pub async fn execute(
     }
 }
 
-fn read_candidate(args: &ValidateArgs) -> Result<String> {
-    if let Some(path) = &args.file {
+fn resolved_file_path(args: &ValidateArgs) -> Option<PathBuf> {
+    args.file.clone().or_else(|| args.target.clone())
+}
+
+fn read_candidate(args: &ValidateArgs, file_path: Option<&Path>) -> Result<String> {
+    if let Some(path) = file_path {
         return fs::read_to_string(path)
             .with_context(|| format!("failed to read `{}`", path.display()));
     }
-    if args.stdin {
+    if args.stdin || !std::io::stdin().is_terminal() {
         let mut buf = String::new();
         std::io::stdin()
             .read_to_string(&mut buf)
             .context("failed to read candidate from stdin")?;
         return Ok(buf);
     }
-    bail!("specify either `--file <PATH>` or `--stdin`")
+    bail!("specify a file path (`rigor validate <PATH>`), `--file <PATH>`, `--stdin`, or pipe input on stdin")
 }

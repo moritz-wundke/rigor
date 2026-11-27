@@ -142,33 +142,31 @@ fn resolve_targets(args: &InstallArgs, base_dir: &Path) -> Result<InstallTargets
         });
     }
 
-    if args.all {
-        let has_claude = base_dir.join(".claude").is_dir();
-        let has_codex = base_dir.join(".codex").is_dir() || base_dir.join("AGENTS.md").is_file();
-        let has_cursor = base_dir.join(".cursor").is_dir();
-        let has_gemini = base_dir.join(".gemini").is_dir();
-        let has_mcp = base_dir.join(".mcp.json").is_file() || base_dir.join(".vscode").is_dir();
+    // Default to auto-detecting existing agent configs (same as `--all`) when no explicit target flag is provided.
+    let _ = args.all;
+    let has_claude = base_dir.join(".claude").is_dir();
+    let has_codex = base_dir.join(".codex").is_dir() || base_dir.join("AGENTS.md").is_file();
+    let has_cursor = base_dir.join(".cursor").is_dir();
+    let has_gemini = base_dir.join(".gemini").is_dir();
+    let has_mcp = base_dir.join(".mcp.json").is_file() || base_dir.join(".vscode").is_dir();
 
-        if has_claude || has_codex || has_cursor || has_gemini || has_mcp {
-            return Ok(InstallTargets {
-                claude: has_claude,
-                codex: has_codex,
-                cursor: has_cursor,
-                gemini: has_gemini,
-                mcp: true,
-            });
-        }
-
+    if has_claude || has_codex || has_cursor || has_gemini || has_mcp {
         return Ok(InstallTargets {
-            claude: true,
-            codex: true,
-            cursor: true,
-            gemini: true,
+            claude: has_claude,
+            codex: has_codex,
+            cursor: has_cursor,
+            gemini: has_gemini,
             mcp: true,
         });
     }
 
-    bail!("specify at least one target flag (`--all`, `--claude`, `--codex`, `--cursor`, `--gemini`, or `--mcp`)")
+    Ok(InstallTargets {
+        claude: true,
+        codex: true,
+        cursor: true,
+        gemini: true,
+        mcp: true,
+    })
 }
 
 fn apply_plans(plans: &[PlannedWrite], dry_run: bool) -> Result<()> {

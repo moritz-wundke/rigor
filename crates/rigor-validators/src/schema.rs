@@ -101,15 +101,19 @@ impl Validator for SchemaValidator {
 
         let active_validator = override_validator.as_ref().or(self.compiled.as_deref());
 
-        if active_validator.is_none() {
-            if !self.strict_json {
-                return Ok(());
-            }
+        // When no explicit per-request schema override was supplied, skip JSON Schema
+        // validation for known non-JSON languages (e.g. rust, python, typescript, sql, c_sharp)
+        // so source files don't fail with `Invalid JSON`.
+        if ctx.schema_override.is_none() {
             if let Some(lang) = language_from_context(ctx) {
                 if lang != "json" {
                     return Ok(());
                 }
             }
+        }
+
+        if active_validator.is_none() && !self.strict_json {
+            return Ok(());
         }
 
         let json_str = extract_json_candidate(&ctx.candidate);
@@ -204,5 +208,20 @@ mod tests {
         assert_eq!(issues[0].validator, "schema");
         assert_eq!(issues[0].path.as_deref(), Some("/items/0/price"));
         assert!(!issues[0].fatal);
+
+        // Non-JSON source file skips compiled schema unless schema_override is explicitly set
+        let rust_ctx = ValidationContext {
+            candidate: "pub fn ok() -> i32 { 42 }".to_string(),
+            file_path: Some(std::path::PathBuf::from("src/lib.rs")),
+            ..Default::default()
+        };
+        assert!(validator.validate(&rust_ctx).await.is_ok());
+
+        let sql_ctx = ValidationContext {
+            candidate: "SELECT 1;".to_string(),
+            language: Some("sql".to_string()),
+            ..Default::default()
+        };
+        assert!(validator.validate(&sql_ctx).await.is_ok());
     }
 }

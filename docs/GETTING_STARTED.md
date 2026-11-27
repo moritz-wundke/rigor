@@ -18,12 +18,14 @@ This guide covers:
 - **Rust Toolchain:** Rust `1.85+` (`rustup update stable`) when building from source.
 - *(Optional)* An API key exported in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`) or a local [Ollama](https://ollama.com) instance when using `rigor run` or `rigor proxy`. Offline validation (`rigor validate` and `rigor hook`) requires **zero** network access or API keys.
 
-### Option A: Install via Cargo (Recommended for Local Use)
+### Option A: Install via Cargo or Make (Recommended for Local Use)
 
 Install the `rigor` binary directly into `~/.cargo/bin` (which is already on your `$PATH`):
 
 ```bash
-cargo install --path crates/rigor-cli
+make install
+# Equivalent to:
+# cargo install --path crates/rigor-cli
 ```
 
 Verify the installation:
@@ -49,6 +51,10 @@ cp target/release/rigor /usr/local/bin/rigor
 From the root of any repository, scaffold a `rigor.toml` configuration and starter JSON Schema (`schemas/output.schema.json`):
 
 ```bash
+# Scaffold rigor.toml + wire up detected agent hooks + add .rigor/ to .gitignore in one step:
+rigor init --preset auto --install
+
+# Or scaffold config only:
 rigor init --preset auto
 ```
 
@@ -72,17 +78,23 @@ Rigor integrates non-destructively with **Claude Code**, **Codex CLI**, **Cursor
 Preview what `rigor install` will create or update without modifying any files:
 
 ```bash
-rigor install --all --dry-run
+rigor install --dry-run
 ```
 
 Apply the integrations to your project workspace (or pass `--global` to install once in `~/`):
 
 ```bash
 # Auto-detect existing agent folders in the workspace (or install all if none exist yet)
-rigor install --all
+rigor install
 
 # Or target specific agents explicitly:
 rigor install --claude --cursor --codex --gemini --mcp
+```
+
+Verify your workspace config, validator binaries, provider credentials, and installed integrations at any time:
+
+```bash
+rigor doctor
 ```
 
 What gets wired up:
@@ -140,7 +152,7 @@ Let's validate three payloads using `rigor validate` (or its alias `rigor check`
 
 ```bash
 echo '{"total_amount": -10, "currency": "EUR", "vat_rate": null}' \
-  | rigor validate --stdin --lang json
+  | rigor validate --lang json
 ```
 
 Output (exits with status `1`, or `2` when `--hook-style` is passed):
@@ -155,7 +167,7 @@ Fix `total_amount` to `120.0`, and Rigor immediately catches the cross-field EUR
 
 ```bash
 echo '{"total_amount": 120.0, "currency": "EUR", "vat_rate": null}' \
-  | rigor validate --stdin --lang json
+  | rigor validate --lang json
 ```
 
 ```text
@@ -167,7 +179,7 @@ Now pass a valid EUR invoice:
 
 ```bash
 echo '{"total_amount": 120.0, "currency": "EUR", "vat_rate": 0.19}' \
-  | rigor validate --stdin --lang json
+  | rigor validate --lang json
 ```
 
 ```text
@@ -176,25 +188,19 @@ echo '{"total_amount": 120.0, "currency": "EUR", "vat_rate": 0.19}' \
 
 #### 2. Catch syntax errors & destructive SQL in code blocks
 
-Rigor automatically extracts fenced code blocks from Markdown responses or validates source files directly:
+Rigor automatically extracts fenced code blocks from Markdown responses or validates source files directly (skipping JSON Schema checks automatically for non-JSON source files like `.rs`, `.py`, `.ts`, `.cs`, or `--lang sql`):
 
 ```bash
-cat << 'EOF' | rigor validate --stdin
-Here is the migration query:
-```sql
+cat << 'EOF' | rigor validate --lang sql
 SELECT id, email FROM users WHERE active = true;
 DROP TABLE users;
-```
 EOF
 ```
 
 ```text
-[RIGOR L2] ✗ Failed (2 issue(s), 540µs):
+[RIGOR L2] ✗ Failed (1 issue(s), 540µs):
   - [sql] sql:statement:2: destructive SQL statement `DROP` is disallowed by policy
 ```
-
-> [!NOTE]
-> When `[validators.schema]` has an explicit `path = "./schemas/output.schema.json"` configured (as in `fintech`), `rigor validate --stdin` also runs the `schema` validator unless the target is a non-`.json` file path via `rigor hook` or `schema` is omitted from the level's validator list. To validate pure source code files (`src/main.rs`, `app.ts`, `Player.cs`), either run `rigor hook` or comment out `path = ...` under `[validators.schema]` when JSON Schema validation isn't needed for raw CLI checks.
 
 ### Minute 3: Simulate an AI Coding Agent Hook (`rigor hook`)
 

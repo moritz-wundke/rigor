@@ -31,34 +31,39 @@ cargo install --path crates/rigor-cli
 cargo build --release --bin rigor
 ```
 
-### 2. Initialize a Workspace
+### 2. Initialize a Workspace & Install Agent Hooks
 
 ```bash
-rigor init --preset auto
+# One-step setup: scaffold rigor.toml, install detected agent hooks/MCP, and add .rigor/ to .gitignore
+rigor init --preset auto --install
 # Presets: auto | generic | json | rust | python | typescript | sql | fintech | unity
 ```
 
 This creates `rigor.toml` and `schemas/output.schema.json`. Reference configuration and schema examples live in [examples/rigor.toml](examples/rigor.toml) and [examples/invoice.schema.json](examples/invoice.schema.json).
 
-### 3. Install Cross-Agent Hooks, Skills, Rules & MCP
+### 3. Manage Cross-Agent Hooks, Skills, Rules & MCP
 
 ```bash
 # Auto-detect existing agent configs (or install all integrations)
-rigor install --all
+rigor install
 
 # Preview changes without touching disk
-rigor install --all --dry-run
+rigor install --dry-run
 
 # Or target specific tools (locally or globally with --global)
 rigor install --claude --codex --cursor --gemini --mcp
 ```
 
-### 4. Validate Offline or Run the Hold-and-Verify Proxy
+### 4. Verify Environment, Validate Offline, or Run the Proxy
 
 ```bash
+# Verify rigor.toml, validator binaries, provider keys, and installed hooks
+rigor doctor
+
 # Offline deterministic check (<1ms, zero API keys required)
+rigor validate src/lib.rs
 echo '{"total_amount": 120.0, "currency": "EUR", "vat_rate": 0.19}' \
-  | rigor validate --stdin --lang json
+  | rigor validate --lang json
 
 # Start the Hold-and-Verify HTTP/SSE proxy
 rigor proxy --host 127.0.0.1 --port 8787
@@ -122,13 +127,14 @@ Rigor **never** logs or writes API keys or auth headers to `stdout`, `stderr`, a
 
 | Command | Purpose |
 | --- | --- |
-| `rigor init [--preset auto\|generic\|json\|rust\|python\|typescript\|sql\|fintech\|unity] [--force]` | Scaffold starter `rigor.toml` and `schemas/output.schema.json` |
-| `rigor validate\|check [--file <PATH> \| --stdin] [--schema <PATH>] [--lang <LANG>] [--json] [--hook-style]` | Offline deterministic validation (exit `1`, or `2` with `--hook-style`) |
+| `rigor init [--preset auto\|generic\|json\|rust\|python\|typescript\|sql\|fintech\|unity] [--install] [--force]` | Scaffold starter `rigor.toml` and `schemas/output.schema.json` (and optionally wire agent hooks) |
+| `rigor validate\|check [<FILE> \| --file <PATH> \| --stdin] [--schema <PATH>] [--lang <LANG>] [--json] [--hook-style] [--no-telemetry]` | Offline deterministic validation (exit `1`, or `2` with `--hook-style`) |
 | `rigor run [<PROMPT> \| --prompt-file <PATH>] [--audit]` | Execute a prompt through `ExecutionEngine` |
 | `rigor proxy [--host <HOST>] [--port <PORT>] [--bind <HOST:PORT>]` | Start Hold-and-Verify HTTP/SSE reverse proxy |
 | `rigor mcp [--workspace <PATH>]` | Start stdio JSON-RPC 2.0 MCP server (`verify_output`, `validate_file`, `get_adaptive_hints`) |
 | `rigor hook [--agent auto\|claude\|codex\|cursor\|gemini] <pre-tool\|post-tool\|stop\|user-prompt>` | Cross-agent lifecycle hook handler with session infinite-loop guard |
-| `rigor install [--all] [--claude] [--codex] [--cursor] [--gemini] [--mcp] [--global] [--dry-run]` | Non-destructively install skills, rules, hooks, and MCP entries |
+| `rigor install [--all] [--claude] [--codex] [--cursor] [--gemini] [--mcp] [--global] [--dry-run]` | Non-destructively install skills, rules, hooks, and MCP entries (defaults to auto-detect) |
+| `rigor doctor [--json]` | Verify `rigor.toml`, schema assets, validator binaries, provider keys, and agent hooks |
 | `rigor stats [--json]` | Show rolling per-rule failure stats, active adaptive hints, and repair trace count |
 | `rigor export-dataset [--format dpo\|sft] --output <PATH> [--rule <FILTER>]` | Export captured repair pairs to DPO or SFT JSONL |
 | `rigor distill [--min-occurrences 3] [--out .rigor/packs/custom-invariants.wasm] [--pack-name <NAME>]` | Mine SQLite repair traces into oracle-verified Wasm packs |

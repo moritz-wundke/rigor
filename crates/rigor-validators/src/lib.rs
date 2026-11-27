@@ -131,6 +131,25 @@ impl ValidatorRegistry {
         self.validators.insert(name.into(), validator);
     }
 
+    /// Returns `(level, validator_name)` pairs for any validator referenced in
+    /// `[levels.L1]`..`[levels.L4]` that is neither registered nor a built-in pack.
+    pub fn unknown_level_validators(&self, cfg: &RigorConfig) -> Vec<(&'static str, String)> {
+        let mut unknown = Vec::new();
+        for (level_label, policy) in [
+            ("L1", &cfg.levels.l1),
+            ("L2", &cfg.levels.l2),
+            ("L3", &cfg.levels.l3),
+            ("L4", &cfg.levels.l4),
+        ] {
+            for name in &policy.validators {
+                if !self.validators.contains_key(name) && BuiltinPack::from_name(name).is_none() {
+                    unknown.push((level_label, name.clone()));
+                }
+            }
+        }
+        unknown
+    }
+
     /// Resolves the ordered list of validators active for `policy` and runs every one of them,
     /// aggregating all `ValidationIssue`s into a single pass.
     pub async fn validate_for_level(

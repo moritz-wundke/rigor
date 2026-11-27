@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use rhai::{Dynamic, Engine, EvalAltResult, Scope, AST};
 use rigor_core::{RhaiConfig, ValidationContext, ValidationIssue, Validator};
 
-use crate::extract::extract_json_candidate;
+use crate::extract::{extract_json_candidate, language_from_context};
 use crate::ValidatorInitError;
 
 const MAX_STRING_SIZE: usize = 64 * 1024;
@@ -88,6 +88,14 @@ impl Validator for RhaiValidator {
         let Some(ast) = &self.ast else {
             return Ok(());
         };
+
+        // Rhai business rules operate on parsed JSON `output`; skip known non-JSON
+        // source files/languages (e.g. rust, python, typescript, sql, c_sharp).
+        if let Some(lang) = language_from_context(ctx) {
+            if lang != "json" {
+                return Ok(());
+            }
+        }
 
         let json_str = extract_json_candidate(&ctx.candidate);
         let parsed: serde_json::Value = match serde_json::from_str(&json_str) {
@@ -247,6 +255,21 @@ mod tests {
         let issues = loop_v.validate(&ok_ctx).await.unwrap_err();
         assert!(issues[0].fatal);
         assert!(issues[0].message.contains("maximum allowed operations"));
+
+        // Non-JSON source files/languages skip Rhai JSON business rules cleanly
+        let rust_ctx = ValidationContext {
+            candidate: "pub fn ok() -> i32 { 42 }".to_string(),
+            file_path: Some(std::path::PathBuf::from("src/lib.rs")),
+            ..Default::default()
+        };
+        assert!(v.validate(&rust_ctx).await.is_ok());
+
+        let sql_ctx = ValidationContext {
+            candidate: "SELECT 1;".to_string(),
+            language: Some("sql".to_string()),
+            ..Default::default()
+        };
+        assert!(v.validate(&sql_ctx).await.is_ok());
     }
 
     #[tokio::test]

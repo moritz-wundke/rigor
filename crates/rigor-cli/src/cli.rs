@@ -3,8 +3,25 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
-use rigor_core::{RigorConfig, RigorLevel};
+use rigor_core::{RigorConfig, RigorLevel, ValidationIssue};
 use rigor_telemetry::TelemetryStore;
+
+/// Formats a single `ValidationIssue` for human- and agent-readable CLI/hook output,
+/// including optional `rule_id` and `remediation_hint` when present.
+pub fn format_issue(issue: &ValidationIssue) -> String {
+    let mut header = format!("[{}]", issue.validator);
+    if let Some(ref rule_id) = issue.rule_id {
+        header.push_str(&format!(" ({rule_id})"));
+    }
+    let body = match &issue.path {
+        Some(p) => format!("{header} {p}: {}", issue.message),
+        None => format!("{header}: {}", issue.message),
+    };
+    match &issue.remediation_hint {
+        Some(hint) if !hint.trim().is_empty() => format!("{body}\n    hint: {}", hint.trim()),
+        _ => body,
+    }
+}
 
 /// Returns the parent directory of an explicit `--config` path when non-empty.
 pub fn config_base_dir(config_path: Option<&Path>) -> Option<&Path> {
@@ -120,9 +137,9 @@ pub struct InitArgs {
 
 #[derive(Debug, Args)]
 pub struct ValidateArgs {
-    /// Positional file path to validate (shorthand for `--file <PATH>`)
+    /// Positional file path(s) to validate (shorthand for `--file <PATH>`)
     #[arg(value_name = "FILE", conflicts_with_all = ["file", "stdin"])]
-    pub target: Option<PathBuf>,
+    pub targets: Vec<PathBuf>,
 
     /// File path to validate
     #[arg(long, conflicts_with = "stdin")]

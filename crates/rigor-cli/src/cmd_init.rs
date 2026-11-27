@@ -181,7 +181,7 @@ fn render_preset(preset: &str) -> (String, &'static str) {
             DEFAULT_OUTPUT_SCHEMA,
         ),
         "fintech" => (
-            r#"["json", "sql"]"#,
+            r#"["json", "sql", "rust", "python", "typescript"]"#,
             r#"# cmd = "cargo test""#,
             r#"script = """
 if output.total_amount < 0.0 {

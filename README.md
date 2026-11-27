@@ -128,7 +128,7 @@ Rigor **never** logs or writes API keys or auth headers to `stdout`, `stderr`, a
 | Command | Purpose |
 | --- | --- |
 | `rigor init [--preset auto\|generic\|json\|rust\|python\|typescript\|sql\|fintech\|unity] [--install] [--force]` | Scaffold starter `rigor.toml` and `schemas/output.schema.json` (and optionally wire agent hooks) |
-| `rigor validate\|check [<FILE> \| --file <PATH> \| --stdin] [--schema <PATH>] [--lang <LANG>] [--json] [--hook-style] [--no-telemetry]` | Offline deterministic validation (exit `1`, or `2` with `--hook-style`) |
+| `rigor validate\|check [<FILE>... \| --file <PATH> \| --stdin] [--schema <PATH>] [--lang <LANG>] [--json] [--hook-style] [--no-telemetry]` | Offline deterministic validation across one or more files or stdin (exit `1`, or `2` with `--hook-style`) |
 | `rigor run [<PROMPT> \| --prompt-file <PATH>] [--audit]` | Execute a prompt through `ExecutionEngine` |
 | `rigor proxy [--host <HOST>] [--port <PORT>] [--bind <HOST:PORT>]` | Start Hold-and-Verify HTTP/SSE reverse proxy |
 | `rigor mcp [--workspace <PATH>]` | Start stdio JSON-RPC 2.0 MCP server (`verify_output`, `validate_file`, `get_adaptive_hints`) |

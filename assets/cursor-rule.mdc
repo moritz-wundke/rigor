@@ -6,6 +6,6 @@ alwaysApply: true
 # Rigor Deterministic Verification
 
 - Respect the project policy defined in `rigor.toml` and `schemas/`.
-- After writing or editing structured JSON, SQL, Rust, Python, or TypeScript files, verify changes with `rigor validate --file <path>` (or the `rigor` MCP `verify_output` / `validate_file` tools if configured).
+- After writing or editing structured JSON, SQL, Rust, Python, TypeScript, or C# files, verify changes with `rigor validate <path>` (or the `rigor` MCP `verify_output` / `validate_file` tools if configured).
 - When `rigor` reports `[validator] path: message` violations, fix the underlying code/data defects rather than loosening `rigor.toml` or schema constraints.
 - Use inline `/rigor L1`..`/rigor L4` directives only when raising or scoping verification strictness explicitly requested by the user.

@@ -186,9 +186,9 @@ echo '{"total_amount": 120.0, "currency": "EUR", "vat_rate": 0.19}' \
 [RIGOR L2] ✓ Verified (290µs)
 ```
 
-#### 2. Catch syntax errors & destructive SQL in code blocks
+#### 2. Catch syntax errors & destructive SQL in code blocks or source files
 
-Rigor automatically extracts fenced code blocks from Markdown responses or validates source files directly (skipping JSON Schema checks automatically for non-JSON source files like `.rs`, `.py`, `.ts`, `.cs`, or `--lang sql`):
+Rigor automatically extracts fenced code blocks from Markdown responses or validates one or more source files directly (`rigor validate src/*.rs`), automatically skipping JSON Schema and Rhai JSON rules for non-JSON files and languages:
 
 ```bash
 cat << 'EOF' | rigor validate --lang sql

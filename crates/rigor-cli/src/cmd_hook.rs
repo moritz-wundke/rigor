@@ -16,7 +16,7 @@ use rigor_validators::ValidatorRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::cli::{config_base_dir, open_telemetry_store, HookArgs};
+use crate::cli::{config_base_dir, format_issue, open_telemetry_store, HookArgs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HookAgent {
@@ -582,13 +582,13 @@ fn scope_policy_for_post_tool(
     file_path: Option<&Path>,
 ) -> EffectivePolicy {
     let mut scoped = policy.clone();
-    let skip_schema = is_non_json_file(file_path);
+    let skip_json_rules = is_non_json_file(file_path);
 
     scoped.policy.validators.retain(|name| {
         if name == "command" {
             return false;
         }
-        if skip_schema && name == "schema" {
+        if skip_json_rules && (name == "schema" || name == "rhai") {
             return false;
         }
         true
@@ -607,7 +607,10 @@ fn scope_policy_for_stop(
         return scoped;
     }
     if is_non_json_file(file_path) {
-        scoped.policy.validators.retain(|name| name != "schema");
+        scoped
+            .policy
+            .validators
+            .retain(|name| name != "schema" && name != "rhai");
     }
     scoped
 }
@@ -726,10 +729,7 @@ fn emit_failure(
         policy.policy.max_retries
     ));
     for issue in issues {
-        match &issue.path {
-            Some(p) => lines.push(format!("- [{}] {p}: {}", issue.validator, issue.message)),
-            None => lines.push(format!("- [{}]: {}", issue.validator, issue.message)),
-        }
+        lines.push(format!("- {}", format_issue(issue)));
     }
     let formatted = lines.join("\n");
 

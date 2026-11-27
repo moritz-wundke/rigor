@@ -458,7 +458,20 @@ fn seamless_onboarding_init_install_positional_validate_stats_and_doctor() {
         String::from_utf8_lossy(&install_dry.stderr)
     );
 
-    // 7. `rigor doctor --json` succeeds on a healthy workspace and fails on a missing schema
+    // 7. Multi-file positional `rigor validate src/ok.rs src/bad.rs` validates all files
+    let multi_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", "src/ok.rs", "src/bad.rs", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(multi_out.status.code(), Some(1));
+    let multi_json: Value = serde_json::from_slice(&multi_out.stdout).unwrap();
+    assert_eq!(multi_json["passed"], false);
+    assert_eq!(multi_json["files"].as_array().unwrap().len(), 2);
+    assert_eq!(multi_json["files"][0]["passed"], true);
+    assert_eq!(multi_json["files"][1]["passed"], false);
+
+    // 8. `rigor doctor --json` succeeds on a healthy workspace and fails on broken configs
     let doctor_ok = Command::new(rigor_bin())
         .current_dir(dir.path())
         .args(["doctor", "--json"])
@@ -473,6 +486,7 @@ fn seamless_onboarding_init_install_positional_validate_stats_and_doctor() {
     let doc_json: Value = serde_json::from_slice(&doctor_ok.stdout).unwrap();
     assert_eq!(doc_json["healthy"], true);
 
+    // Missing schema file -> unhealthy
     std::fs::write(
         dir.path().join("rigor.toml"),
         "[validators.schema]\npath = \"./schemas/does-not-exist.json\"\n",
@@ -486,4 +500,104 @@ fn seamless_onboarding_init_install_positional_validate_stats_and_doctor() {
     assert_eq!(doctor_err.status.code(), Some(1));
     let doc_err_json: Value = serde_json::from_slice(&doctor_err.stdout).unwrap();
     assert_eq!(doc_err_json["healthy"], false);
+
+    // Unknown validator name in level policy -> unhealthy
+    std::fs::write(
+        dir.path().join("rigor.toml"),
+        "[levels.L2]\nvalidators = [\"nonexistent-pack\"]\n",
+    )
+    .unwrap();
+    let doctor_unknown = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(doctor_unknown.status.code(), Some(1));
+    let doc_unknown_json: Value = serde_json::from_slice(&doctor_unknown.stdout).unwrap();
+    assert_eq!(doc_unknown_json["healthy"], false);
+
+    // Broken Rhai script syntax -> unhealthy
+    std::fs::write(
+        dir.path().join("rigor.toml"),
+        "[validators.rhai]\nscript = \"if output.x == { broken syntax\"\n",
+    )
+    .unwrap();
+    let doctor_rhai = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(doctor_rhai.status.code(), Some(1));
+}
+
+#[test]
+fn fintech_preset_skips_json_and_rhai_on_sql_and_rust_and_prints_remediation_hints() {
+    let dir = TempDir::new().unwrap();
+    let init_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["init", "--preset", "fintech"])
+        .output()
+        .unwrap();
+    assert!(init_out.status.success());
+
+    // SQL piped into fintech workspace triggers ONLY [sql], never [schema] or [rhai]
+    let mut sql_child = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", "--lang", "sql"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sql_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"SELECT 1;\nDROP TABLE users;\n")
+        .unwrap();
+    let sql_out = sql_child.wait_with_output().unwrap();
+    assert_eq!(sql_out.status.code(), Some(1));
+    let sql_stderr = String::from_utf8_lossy(&sql_out.stderr);
+    assert!(sql_stderr.contains("[sql]"), "stderr: {sql_stderr}");
+    assert!(!sql_stderr.contains("[schema]"), "stderr: {sql_stderr}");
+    assert!(!sql_stderr.contains("[rhai]"), "stderr: {sql_stderr}");
+
+    // Valid Rust file passes in fintech workspace (both validate and hook)
+    std::fs::write(dir.path().join("ok.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
+    let rs_ok = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", "ok.rs"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        rs_ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&rs_ok.stderr)
+    );
+
+    // Remediation hint & rule_id surface in human-readable CLI output (Unity C# hot-loop gate)
+    let unity_dir = TempDir::new().unwrap();
+    let unity_init = Command::new(rigor_bin())
+        .current_dir(unity_dir.path())
+        .args(["init", "--preset", "unity"])
+        .output()
+        .unwrap();
+    assert!(unity_init.status.success());
+    std::fs::write(
+        unity_dir.path().join("Player.cs"),
+        "using UnityEngine;\npublic class Player : MonoBehaviour {\n  void Update() { var rb = GetComponent<Rigidbody>(); }\n}\n",
+    )
+    .unwrap();
+    let unity_val = Command::new(rigor_bin())
+        .current_dir(unity_dir.path())
+        .args(["validate", "Player.cs"])
+        .output()
+        .unwrap();
+    assert_eq!(unity_val.status.code(), Some(1));
+    let unity_stderr = String::from_utf8_lossy(&unity_val.stderr);
+    assert!(
+        unity_stderr.contains("hint:"),
+        "expected remediation hint in stderr, got: {unity_stderr}"
+    );
 }

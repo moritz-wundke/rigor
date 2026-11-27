@@ -12,7 +12,7 @@ use rigor_core::{
 use rigor_providers::MultiProviderRouter;
 use rigor_validators::ValidatorRegistry;
 
-use crate::cli::{config_base_dir, open_telemetry_store, RunArgs};
+use crate::cli::{config_base_dir, format_issue, open_telemetry_store, RunArgs};
 
 /// Executes `rigor run <PROMPT>` end-to-end through `ExecutionEngine`.
 pub async fn execute(
@@ -72,7 +72,7 @@ pub async fn execute(
                 );
                 if !res.final_issues.is_empty() {
                     for issue in &res.final_issues {
-                        eprintln!("  - [{}]: {}", issue.validator, issue.message);
+                        eprintln!("  - {}", format_issue(issue));
                     }
                 }
             }
@@ -84,10 +84,7 @@ pub async fn execute(
             | EngineError::AbortedByDecisionModel { issues, .. } = &err
             {
                 for issue in issues {
-                    match &issue.path {
-                        Some(p) => eprintln!("  - [{}] {p}: {}", issue.validator, issue.message),
-                        None => eprintln!("  - [{}]: {}", issue.validator, issue.message),
-                    }
+                    eprintln!("  - {}", format_issue(issue));
                 }
             }
             Ok(ExitCode::from(1))

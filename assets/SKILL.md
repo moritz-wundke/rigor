@@ -15,7 +15,7 @@ Rigor enforces deterministic checks via `rigor.toml`, `rigor validate`, `rigor m
 - `/rigor L4`: L3 + multi-sample consensus
 
 ## Agent Protocol
-1. When a hook exits with code `2` or `verify_output` returns issues, read each `[validator] path: message` diagnostic carefully.
+1. When a hook exits with code `2` or `verify_output` returns issues, read each `[validator] path: message` diagnostic (and any `hint:`) carefully.
 2. Fix ONLY the reported violations in the target file or output.
 3. NEVER weaken `rigor.toml`, schemas, or validator rules to bypass a check.
-4. For manual verification before finishing, run `rigor validate --file <path>`.
+4. For manual verification before finishing, run `rigor validate <path>` (or `rigor doctor` to verify workspace setup).

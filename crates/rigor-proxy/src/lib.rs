@@ -6,10 +6,13 @@ pub mod sse;
 pub mod state;
 pub mod wire_anthropic;
 pub mod wire_openai;
+pub mod wire_responses;
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::SocketAddr;
 
+use axum::extract::State;
 use axum::http::Request;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -52,15 +55,18 @@ impl<B> MakeSpan<B> for RedactedMakeSpan {
     }
 }
 
-/// Builds the Axum `Router` exposing `/health`, `/v1/messages`, and `/v1/chat/completions`.
+/// Builds the Axum `Router` exposing `/health`, `/v1/models`, `/v1/messages`,
+/// `/v1/chat/completions`, and `/v1/responses`.
 pub fn build_router(state: ProxyState) -> Router {
     Router::new()
         .route("/health", get(health_handler))
+        .route("/v1/models", get(models_handler))
         .route("/v1/messages", post(wire_anthropic::handle_messages))
         .route(
             "/v1/chat/completions",
             post(wire_openai::handle_chat_completions),
         )
+        .route("/v1/responses", post(wire_responses::handle_responses))
         .layer(TraceLayer::new_for_http().make_span_with(RedactedMakeSpan))
         .with_state(state)
 }
@@ -69,6 +75,38 @@ async fn health_handler() -> Json<Value> {
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+async fn models_handler(State(state): State<ProxyState>) -> Json<Value> {
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
+    ids.insert(&state.config.models.generator);
+    ids.insert(&state.config.models.decision);
+    ids.insert(&state.config.models.escalate);
+    for fb in &state.config.models.fallback {
+        ids.insert(fb);
+    }
+    if let Some(ref judge) = state.config.models.judge {
+        ids.insert(judge);
+    }
+
+    let data: Vec<Value> = ids
+        .into_iter()
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| {
+            let owned_by = id.split('/').next().unwrap_or("rigor");
+            json!({
+                "id": id,
+                "object": "model",
+                "created": 0,
+                "owned_by": owned_by,
+            })
+        })
+        .collect();
+
+    Json(json!({
+        "object": "list",
+        "data": data,
     }))
 }
 

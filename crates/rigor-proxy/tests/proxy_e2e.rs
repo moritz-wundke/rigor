@@ -496,3 +496,124 @@ async fn target_path_header_injects_adaptive_hints_and_blocks_traversal() {
         &[Some("src/api/orders.rs".to_string())]
     );
 }
+
+#[tokio::test]
+async fn models_endpoint_responses_api_and_tool_calling_passthrough() {
+    // Mock upstream server handling tool-calling passthrough
+    let upstream_app = axum::Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            Json(json!({
+                "id": "msg_tool_up",
+                "type": "message",
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "read_file",
+                    "input": { "path": "Cargo.toml" }
+                }]
+            }))
+        }),
+    );
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(upstream_listener, upstream_app).await.unwrap();
+    });
+
+    let mut cfg = RigorConfig::default();
+    cfg.providers.insert(
+        "anthropic".to_string(),
+        ProviderConfig {
+            base_url: Some(format!("http://{upstream_addr}")),
+            ..Default::default()
+        },
+    );
+
+    let llm = Arc::new(MockLlm::new(vec![
+        r#"{"bad": true}"#,
+        r#"{"answer": 42}"#,
+        r#"{"answer": 99}"#,
+    ]));
+    let (addr, _) = spawn_proxy(llm, cfg, None).await;
+    let client = reqwest::Client::new();
+
+    // 1. GET /v1/models
+    let models_resp = client
+        .get(format!("http://{addr}/v1/models"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), 200);
+    let models_json: Value = models_resp.json().await.unwrap();
+    assert_eq!(models_json["object"], "list");
+    assert!(!models_json["data"].as_array().unwrap().is_empty());
+
+    // 2. POST /v1/responses non-streaming with text.format json_schema self-healing
+    let resp = client
+        .post(format!("http://{addr}/v1/responses"))
+        .header("x-rigor-level", "L1")
+        .json(&json!({
+            "model": "openai/gpt-5",
+            "instructions": "Return JSON",
+            "input": "Compute answer",
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "ans",
+                    "schema": {
+                        "type": "object",
+                        "required": ["answer"],
+                        "properties": { "answer": { "type": "integer" } }
+                    }
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("x-rigor-attempts").unwrap(), "2");
+    let resp_json: Value = resp.json().await.unwrap();
+    assert_eq!(resp_json["object"], "response");
+    assert_eq!(resp_json["output_text"], r#"{"answer": 42}"#);
+
+    // 3. POST /v1/responses streaming SSE
+    let sse = client
+        .post(format!("http://{addr}/v1/responses"))
+        .header("x-rigor-level", "L1")
+        .json(&json!({
+            "model": "openai/gpt-5",
+            "stream": true,
+            "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "Hi" }] }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status(), 200);
+    let sse_text = sse.text().await.unwrap();
+    assert!(sse_text.contains(": rigor-validating"));
+    assert!(sse_text.contains("event: response.output_text.delta"));
+    assert!(sse_text.contains("event: response.completed"));
+
+    // 4. Tool-calling request on /v1/messages preserves tool_use via tool-passthrough
+    let tool_resp = client
+        .post(format!("http://{addr}/v1/messages"))
+        .header("x-rigor-level", "L2")
+        .json(&json!({
+            "model": "claude-sonnet-4-6",
+            "tools": [{ "name": "read_file", "description": "Read a file", "input_schema": { "type": "object" } }],
+            "messages": [{ "role": "user", "content": "Read Cargo.toml" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tool_resp.status(), 200);
+    assert_eq!(
+        tool_resp.headers().get("x-rigor-mode").unwrap(),
+        "tool-passthrough"
+    );
+    let tool_json: Value = tool_resp.json().await.unwrap();
+    assert_eq!(tool_json["content"][0]["type"], "tool_use");
+}

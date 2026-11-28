@@ -180,6 +180,43 @@ pub fn strip_directive_in_raw_body(raw_body: &mut serde_json::Value, cleaned: &[
     }
 }
 
+/// Returns `true` when an incoming Anthropic/OpenAI payload carries tool definitions
+/// or tool-call/tool-result blocks that must be preserved via upstream passthrough.
+pub fn has_tool_payload(body: &serde_json::Value) -> bool {
+    if body
+        .get("tools")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        return true;
+    }
+    if let Some(msgs) = body.get("messages").and_then(|v| v.as_array()) {
+        for msg in msgs {
+            if msg.get("role").and_then(|r| r.as_str()) == Some("tool") {
+                return true;
+            }
+            if msg
+                .get("tool_calls")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| !arr.is_empty())
+            {
+                return true;
+            }
+            if let Some(blocks) = msg.get("content").and_then(|c| c.as_array()) {
+                for block in blocks {
+                    if matches!(
+                        block.get("type").and_then(|t| t.as_str()),
+                        Some("tool_use") | Some("tool_result")
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Forwards a raw JSON payload directly to `upstream_url` when `RigorLevel::Off` is active,
 /// streaming the upstream response back with `X-Rigor-Level: off` and zero validator overhead.
 pub async fn proxy_passthrough(
@@ -188,6 +225,29 @@ pub async fn proxy_passthrough(
     incoming_headers: &HeaderMap,
     forward_header_names: &[&str],
     body: serde_json::Value,
+) -> Result<Response, ProxyHttpError> {
+    proxy_passthrough_with_mode(
+        client,
+        upstream_url,
+        incoming_headers,
+        forward_header_names,
+        body,
+        RigorLevel::Off,
+        None,
+    )
+    .await
+}
+
+/// Forwards a raw JSON payload directly to `upstream_url`, preserving `level` and an optional
+/// `X-Rigor-Mode` header (e.g. `tool-passthrough` for agentic tool-calling turns).
+pub async fn proxy_passthrough_with_mode(
+    client: &reqwest::Client,
+    upstream_url: &str,
+    incoming_headers: &HeaderMap,
+    forward_header_names: &[&str],
+    body: serde_json::Value,
+    level: RigorLevel,
+    mode: Option<&str>,
 ) -> Result<Response, ProxyHttpError> {
     let mut req = client.post(upstream_url).json(&body);
     for &hdr in forward_header_names {
@@ -208,7 +268,10 @@ pub async fn proxy_passthrough(
             builder = builder.header("content-type", v);
         }
     }
-    builder = builder.header("x-rigor-level", RigorLevel::Off.as_str());
+    builder = builder.header("x-rigor-level", level.as_str());
+    if let Some(m) = mode {
+        builder = builder.header("x-rigor-mode", m);
+    }
 
     let stream = upstream_resp.bytes_stream();
     Ok(builder

@@ -1,13 +1,14 @@
 use crate::types::{ChatMessage, Role, ValidationIssue};
 
-/// Computes a deterministic 64-bit FNV-1a hex signature over sorted `(validator, path, message)` tuples
-/// for stuck-loop detection across attempts.
+/// Computes a deterministic 64-bit FNV-1a hex signature over sorted
+/// `(validator, rule_id, path, message)` tuples for stuck-loop detection across attempts.
 pub fn error_signature(issues: &[ValidationIssue]) -> String {
-    let mut keys: Vec<(&str, &str, &str)> = issues
+    let mut keys: Vec<(&str, &str, &str, &str)> = issues
         .iter()
         .map(|i| {
             (
                 i.validator.as_str(),
+                i.rule_id.as_deref().unwrap_or(""),
                 i.path.as_deref().unwrap_or(""),
                 i.message.as_str(),
             )
@@ -16,8 +17,10 @@ pub fn error_signature(issues: &[ValidationIssue]) -> String {
     keys.sort_unstable();
 
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for (v, p, m) in keys {
+    for (v, r, p, m) in keys {
         hash = fnv1a_step(hash, v.as_bytes());
+        hash = fnv1a_step(hash, b"\x00");
+        hash = fnv1a_step(hash, r.as_bytes());
         hash = fnv1a_step(hash, b"\x00");
         hash = fnv1a_step(hash, p.as_bytes());
         hash = fnv1a_step(hash, b"\x00");
@@ -35,13 +38,29 @@ fn fnv1a_step(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Formats `ValidationIssue` entries into concise single-line bullet strings.
+/// Formats `ValidationIssue` entries into concise single-line bullet strings,
+/// preserving optional `rule_id` and `remediation_hint` for surgical self-healing.
 pub fn format_issues(issues: &[ValidationIssue]) -> Vec<String> {
     issues
         .iter()
-        .map(|i| match &i.path {
-            Some(p) => format!("[{}] ({p}): {}", i.validator, i.message),
-            None => format!("[{}]: {}", i.validator, i.message),
+        .map(|i| {
+            let label = match i.rule_id.as_deref().filter(|r| !r.trim().is_empty()) {
+                Some(rule_id) => format!("[{}/{rule_id}]", i.validator),
+                None => format!("[{}]", i.validator),
+            };
+            let base = match &i.path {
+                Some(p) => format!("{label} ({p}): {}", i.message),
+                None => format!("{label}: {}", i.message),
+            };
+            match i
+                .remediation_hint
+                .as_deref()
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+            {
+                Some(hint) => format!("{base} — Hint: {hint}"),
+                None => base,
+            }
         })
         .collect()
 }
@@ -96,5 +115,34 @@ mod tests {
         );
         let c = ValidationIssue::new("schema", Some("/b".into()), "missing", false);
         assert_ne!(error_signature(&[a]), error_signature(&[c]));
+
+        let r1 = ValidationIssue::new("arch_ast", Some("src/lib.rs:3:5".into()), "denied", false)
+            .with_rule_id("RUST_NO_UNWRAP");
+        let r2 = ValidationIssue::new("arch_ast", Some("src/lib.rs:3:5".into()), "denied", false)
+            .with_rule_id("RUST_NO_UNSAFE");
+        assert_ne!(error_signature(&[r1]), error_signature(&[r2]));
+    }
+
+    #[test]
+    fn format_issues_and_repair_message_include_rule_id_and_remediation_hint() {
+        let issue = ValidationIssue::new(
+            "unity-csharp",
+            Some("Player.cs:10:5".into()),
+            "GetComponent called inside Update()",
+            false,
+        )
+        .with_rule_id("UNITY_HOT_LOOP")
+        .with_remediation_hint("Cache GetComponent<T>() in Awake()");
+
+        let formatted = format_issues(std::slice::from_ref(&issue));
+        assert_eq!(
+            formatted[0],
+            "[unity-csharp/UNITY_HOT_LOOP] (Player.cs:10:5): GetComponent called inside Update() — Hint: Cache GetComponent<T>() in Awake()"
+        );
+
+        let msg = build_repair_message(&[issue], Some("Use serialized field"), None);
+        assert!(msg.content.contains("UNITY_HOT_LOOP"));
+        assert!(msg.content.contains("Cache GetComponent<T>() in Awake()"));
+        assert!(msg.content.contains("Repair hint: Use serialized field"));
     }
 }

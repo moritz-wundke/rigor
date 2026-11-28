@@ -258,6 +258,10 @@ pub struct InstallArgs {
     #[arg(long)]
     pub mcp: bool,
 
+    /// Install a non-destructive Git pre-commit hook (.git/hooks/pre-commit)
+    #[arg(long)]
+    pub git_hook: bool,
+
     /// Install into global user home directory (~/.claude, ~/.codex, ~/.cursor, ~/.gemini)
     #[arg(long)]
     pub global: bool,

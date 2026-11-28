@@ -729,3 +729,56 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
         .exists());
     assert!(!fake_home.path().join(".codex/AGENTS.md").exists());
 }
+
+#[test]
+fn install_git_hook_is_non_destructive_executable_and_idempotent() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
+    let hook_path = dir.path().join(".git/hooks/pre-commit");
+    std::fs::write(&hook_path, "#!/bin/sh\necho user-pre-commit\n").unwrap();
+
+    // Dry run preserves original hook untouched
+    let dry = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["install", "--git-hook", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(dry.status.success());
+    let after_dry = std::fs::read_to_string(&hook_path).unwrap();
+    assert!(!after_dry.contains("# rigor:start"));
+
+    // Real install appends managed block, keeps user hook, and marks executable
+    let first = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["install", "--git-hook"])
+        .output()
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let content_1 = std::fs::read_to_string(&hook_path).unwrap();
+    assert!(content_1.contains("echo user-pre-commit"));
+    assert!(content_1.contains("# rigor:start"));
+    assert!(content_1.contains("rigor validate --file"));
+    assert!(content_1.contains("# rigor:end"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&hook_path).unwrap().permissions().mode();
+        assert_ne!(mode & 0o111, 0, "pre-commit hook must be executable");
+    }
+
+    // Re-running is idempotent
+    let second = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["install", "--git-hook"])
+        .output()
+        .unwrap();
+    assert!(second.status.success());
+    let content_2 = std::fs::read_to_string(&hook_path).unwrap();
+    assert_eq!(content_1, content_2);
+    assert_eq!(content_2.matches("# rigor:start").count(), 1);
+}

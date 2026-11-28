@@ -12,6 +12,20 @@ const ASSET_AGENTS_SNIPPET: &str = include_str!("../../../assets/agents-snippet.
 
 const RIGOR_START_MARKER: &str = "<!-- rigor:start -->";
 const RIGOR_END_MARKER: &str = "<!-- rigor:end -->";
+const GIT_HOOK_START_MARKER: &str = "# rigor:start";
+const GIT_HOOK_END_MARKER: &str = "# rigor:end";
+
+const GIT_PRE_COMMIT_SNIPPET: &str = r#"# rigor:start
+if command -v rigor >/dev/null 2>&1; then
+  for f in $(git diff --cached --name-only --diff-filter=ACM); do
+    case "$f" in
+      *.rs|*.py|*.ts|*.tsx|*.cs|*.sql|*.json|*.asmdef)
+        rigor validate --file "$f" || exit 1
+        ;;
+    esac
+  done
+fi
+# rigor:end"#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WriteStatus {
@@ -34,6 +48,7 @@ struct PlannedWrite {
     path: PathBuf,
     content: String,
     status: WriteStatus,
+    executable: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -43,6 +58,7 @@ struct InstallTargets {
     cursor: bool,
     gemini: bool,
     mcp: bool,
+    git_hook: bool,
 }
 
 /// Executes `rigor install` using the current working directory (and `$HOME` with `--global`).
@@ -121,6 +137,13 @@ pub fn run_install(
         }
     }
 
+    if targets.git_hook {
+        if global_home.is_some() {
+            bail!("`--git-hook` installs into a repository's `.git/hooks/pre-commit` and cannot be combined with `--global`");
+        }
+        plans.push(plan_git_pre_commit_hook(project_root)?);
+    }
+
     apply_plans(&plans, args.dry_run)
 }
 
@@ -132,13 +155,14 @@ fn resolve_home_dir() -> Result<PathBuf> {
 }
 
 fn resolve_targets(args: &InstallArgs, base_dir: &Path) -> Result<InstallTargets> {
-    if args.claude || args.codex || args.cursor || args.gemini || args.mcp {
+    if args.claude || args.codex || args.cursor || args.gemini || args.mcp || args.git_hook {
         return Ok(InstallTargets {
             claude: args.claude,
             codex: args.codex,
             cursor: args.cursor,
             gemini: args.gemini,
             mcp: args.mcp,
+            git_hook: args.git_hook,
         });
     }
 
@@ -156,6 +180,7 @@ fn resolve_targets(args: &InstallArgs, base_dir: &Path) -> Result<InstallTargets
                 cursor: has_cursor,
                 gemini: has_gemini,
                 mcp: true,
+                git_hook: false,
             });
         }
 
@@ -165,10 +190,11 @@ fn resolve_targets(args: &InstallArgs, base_dir: &Path) -> Result<InstallTargets
             cursor: true,
             gemini: true,
             mcp: true,
+            git_hook: false,
         });
     }
 
-    bail!("specify at least one target flag (`--all`, `--claude`, `--codex`, `--cursor`, `--gemini`, or `--mcp`)")
+    bail!("specify at least one target flag (`--all`, `--claude`, `--codex`, `--cursor`, `--gemini`, `--mcp`, or `--git-hook`)")
 }
 
 fn apply_plans(plans: &[PlannedWrite], dry_run: bool) -> Result<()> {
@@ -180,10 +206,27 @@ fn apply_plans(plans: &[PlannedWrite], dry_run: bool) -> Result<()> {
             }
             fs::write(&plan.path, &plan.content)
                 .with_context(|| format!("failed to write `{}`", plan.path.display()))?;
+            if plan.executable {
+                set_executable_permissions(&plan.path)?;
+            }
         }
         let prefix = if dry_run { "[DRY-RUN] " } else { "[RIGOR] " };
         eprintln!("{prefix}{} ({})", plan.path.display(), plan.status.label());
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_executable_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(path)?.permissions();
+    perms.set_mode(perms.mode() | 0o755);
+    fs::set_permissions(path, perms)
+        .with_context(|| format!("failed to chmod +x `{}`", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_executable_permissions(_path: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -203,7 +246,52 @@ fn plan_text_file(path: PathBuf, content: String) -> Result<PlannedWrite> {
         path,
         content,
         status,
+        executable: false,
     })
+}
+
+fn plan_git_pre_commit_hook(project_root: &Path) -> Result<PlannedWrite> {
+    let git_dir = project_root.join(".git");
+    if !git_dir.exists() {
+        bail!(
+            "no `.git` directory found in `{}` (run inside a Git repository)",
+            project_root.display()
+        );
+    }
+    let hook_path = git_dir.join("hooks").join("pre-commit");
+    let existing = if hook_path.exists() {
+        fs::read_to_string(&hook_path)
+            .with_context(|| format!("failed to read `{}`", hook_path.display()))?
+    } else {
+        String::new()
+    };
+    let merged = merge_git_hook(&existing, GIT_PRE_COMMIT_SNIPPET);
+    let mut plan = plan_text_file(hook_path, merged)?;
+    plan.executable = true;
+    Ok(plan)
+}
+
+fn merge_git_hook(existing: &str, snippet: &str) -> String {
+    let trimmed_snippet = snippet.trim();
+    if let Some(start_idx) = existing.find(GIT_HOOK_START_MARKER) {
+        if let Some(rel_end) = existing[start_idx..].find(GIT_HOOK_END_MARKER) {
+            let end_idx = start_idx + rel_end + GIT_HOOK_END_MARKER.len();
+            let mut out = String::with_capacity(existing.len() + trimmed_snippet.len());
+            out.push_str(&existing[..start_idx]);
+            out.push_str(trimmed_snippet);
+            out.push_str(&existing[end_idx..]);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            return out;
+        }
+    }
+
+    if existing.trim().is_empty() {
+        return format!("#!/bin/sh\nset -e\n\n{trimmed_snippet}\n");
+    }
+
+    format!("{}\n\n{trimmed_snippet}\n", existing.trim_end())
 }
 
 fn read_json_object(path: &Path) -> Result<Map<String, Value>> {
@@ -506,6 +594,7 @@ pub fn run_uninstall(
             cursor: args.cursor,
             gemini: args.gemini,
             mcp: args.mcp,
+            git_hook: args.git_hook,
         }
     } else {
         InstallTargets {
@@ -514,6 +603,7 @@ pub fn run_uninstall(
             cursor: true,
             gemini: true,
             mcp: true,
+            git_hook: false,
         }
     };
 

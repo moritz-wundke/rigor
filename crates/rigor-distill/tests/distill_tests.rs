@@ -174,4 +174,36 @@ fn wasm_pack_emitter_and_distill_pipeline_roundtrip_with_host_extractor() {
     // Direct emitter smoke check
     let (_, direct_sha) = WasmPackEmitter::build_pack_bytes(MINIMAL_WASM_HEADER, &decoded).unwrap();
     assert_eq!(direct_sha, sha);
+
+    // End-to-end execution check: the distilled .wasm (built with base_wasm_path = None)
+    // must load and enforce rules directly inside WasmValidator!
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let validator = rigor_validators::WasmValidator::from_config(
+        "distilled_invariants",
+        &out_path,
+        None,
+        &rigor_core::CustomValidatorConfig::default(),
+    )
+    .unwrap();
+    let bad = rt.block_on(rigor_core::Validator::validate(
+        &validator,
+        &rigor_core::ValidationContext {
+            candidate: "pub fn bad() { panic!(); }".to_string(),
+            file_path: Some(std::path::PathBuf::from("src/bad.rs")),
+            ..Default::default()
+        },
+    ));
+    let issues = bad.unwrap_err();
+    assert_eq!(issues.len(), 1);
+    assert!(issues[0].rule_id.is_some());
+
+    let ok = rt.block_on(rigor_core::Validator::validate(
+        &validator,
+        &rigor_core::ValidationContext {
+            candidate: "pub fn good() -> i32 { 42 }".to_string(),
+            file_path: Some(std::path::PathBuf::from("src/good.rs")),
+            ..Default::default()
+        },
+    ));
+    assert!(ok.is_ok());
 }

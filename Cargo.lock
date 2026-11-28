@@ -2476,6 +2476,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.17",
+ "tokio",
  "wat",
 ]
 
@@ -2543,6 +2544,7 @@ dependencies = [
  "regex",
  "rhai",
  "rigor-core",
+ "rule-vm-guest",
  "serde",
  "serde_json",
  "sqlparser",

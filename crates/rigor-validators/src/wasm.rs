@@ -19,13 +19,20 @@ struct WasmCall {
     reply: oneshot::Sender<Result<(), Vec<ValidationIssue>>>,
 }
 
+enum WasmRuntime {
+    Extism(mpsc::UnboundedSender<WasmCall>),
+    Manifest(Arc<rule_vm_guest::RulePackManifest>),
+}
+
 /// Sandboxed WebAssembly validator host backed by `extism` / Wasmtime.
 ///
 /// Pre-compiles a [`CompiledPlugin`] on a dedicated worker thread so `WasmValidator` is
 /// `Send + Sync` with microsecond per-call instantiation and fresh isolated linear memory.
+/// Manifest-only distilled `.wasm` packs (carrying a `rigor_rules_v1` custom section without
+/// an exported `validate` function) are evaluated natively via `rule_vm_guest::evaluate_manifest`.
 pub struct WasmValidator {
     plugin_name: &'static str,
-    tx: mpsc::UnboundedSender<WasmCall>,
+    runtime: WasmRuntime,
     plugin_config: serde_json::Value,
 }
 
@@ -91,7 +98,14 @@ impl WasmValidator {
         let leaked_name: &'static str = Box::leak(name.to_string().into_boxed_str());
         let name_owned = name.to_string();
 
-        let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(), ValidatorInitError>>(1);
+        // Extract optional `rigor_rules_v1` custom section up front for manifest-only distilled packs.
+        let parsed_manifest = extract_custom_section_host(&wasm_bytes, CUSTOM_SECTION_NAME)
+            .and_then(|bytes| {
+                serde_json::from_slice::<rule_vm_guest::RulePackManifest>(&bytes).ok()
+            });
+
+        let (init_tx, init_rx) =
+            std::sync::mpsc::sync_channel::<Result<bool, ValidatorInitError>>(1);
         let (call_tx, mut call_rx) = mpsc::unbounded_channel::<WasmCall>();
 
         std::thread::Builder::new()
@@ -99,16 +113,23 @@ impl WasmValidator {
             .spawn(move || {
                 let compiled =
                     match compile_extism_plugin(&name_owned, wasm_bytes, max_fuel, timeout_ms) {
-                        Ok(c) => {
-                            let _ = init_tx.send(Ok(()));
-                            c
-                        }
+                        Ok(c) => c,
                         Err(e) => {
                             let _ = init_tx.send(Err(e));
                             return;
                         }
                     };
 
+                let has_validate_export = Plugin::new_from_compiled(&compiled)
+                    .map(|mut p| p.function_exists("validate"))
+                    .unwrap_or(false);
+
+                if !has_validate_export {
+                    let _ = init_tx.send(Ok(false));
+                    return;
+                }
+
+                let _ = init_tx.send(Ok(true));
                 while let Some(call) = call_rx.blocking_recv() {
                     let res = execute_compiled(&compiled, leaked_name, &call.input_json);
                     let _ = call.reply.send(res);
@@ -118,13 +139,25 @@ impl WasmValidator {
                 message: format!("failed to spawn wasm worker thread for `{name}`: {e}"),
             })?;
 
-        init_rx.recv().map_err(|_| ValidatorInitError::Wasm {
+        let has_validate_export = init_rx.recv().map_err(|_| ValidatorInitError::Wasm {
             message: format!("wasm initialization thread exited unexpectedly for `{name}`"),
         })??;
 
+        let runtime = if has_validate_export {
+            WasmRuntime::Extism(call_tx)
+        } else if let Some(manifest) = parsed_manifest {
+            WasmRuntime::Manifest(Arc::new(manifest))
+        } else {
+            return Err(ValidatorInitError::Wasm {
+                message: format!(
+                    "wasm plugin `{name}` does not export `validate` and has no `{CUSTOM_SECTION_NAME}` rule manifest"
+                ),
+            });
+        };
+
         Ok(Self {
             plugin_name: leaked_name,
-            tx: call_tx,
+            runtime,
             plugin_config,
         })
     }
@@ -224,14 +257,14 @@ fn execute_compiled(
                 .validator
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(|| plugin_name.to_string());
-            let mut msg = issue.message;
-            if let Some(hint) = issue.remediation_hint.filter(|h| !h.trim().is_empty()) {
-                msg = format!("{msg} (hint: {hint})");
-            }
+            let mut out = ValidationIssue::new(validator, issue.path, issue.message, issue.fatal);
             if let Some(rule_id) = issue.rule_id.filter(|r| !r.trim().is_empty()) {
-                msg = format!("[{rule_id}] {msg}");
+                out = out.with_rule_id(rule_id);
             }
-            ValidationIssue::new(validator, issue.path, msg, issue.fatal)
+            if let Some(hint) = issue.remediation_hint.filter(|h| !h.trim().is_empty()) {
+                out = out.with_remediation_hint(hint);
+            }
+            out
         })
         .collect();
 
@@ -245,44 +278,99 @@ impl Validator for WasmValidator {
     }
 
     async fn validate(&self, ctx: &ValidationContext) -> Result<(), Vec<ValidationIssue>> {
-        let input_payload = json!({
-            "candidate": ctx.candidate,
-            "file_path": ctx.file_path.as_deref().and_then(|p| p.to_str()),
-            "language": language_from_context(ctx),
-            "config": self.plugin_config,
-        });
-        let input_json = serde_json::to_string(&input_payload).map_err(|e| {
-            vec![ValidationIssue::new(
-                self.plugin_name,
-                None,
-                format!("failed to serialize wasm validator input: {e}"),
-                true,
-            )]
-        })?;
+        match &self.runtime {
+            WasmRuntime::Manifest(manifest) => {
+                let manifest = Arc::clone(manifest);
+                let plugin_name = self.plugin_name;
+                let input = rule_vm_guest::GuestValidationInput {
+                    candidate: ctx.candidate.clone(),
+                    file_path: ctx
+                        .file_path
+                        .as_deref()
+                        .and_then(|p| p.to_str())
+                        .map(str::to_string),
+                    language: language_from_context(ctx),
+                    config: self.plugin_config.clone(),
+                };
+                let guest_out = tokio::task::spawn_blocking(move || {
+                    rule_vm_guest::evaluate_manifest(&manifest, &input)
+                })
+                .await
+                .map_err(|err| {
+                    vec![ValidationIssue::new(
+                        plugin_name,
+                        None,
+                        format!("manifest rule-vm task failed: {err}"),
+                        true,
+                    )]
+                })?;
 
-        let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(WasmCall {
-                input_json,
-                reply: reply_tx,
-            })
-            .map_err(|_| {
-                vec![ValidationIssue::new(
-                    self.plugin_name,
-                    None,
-                    "Wasm validator worker channel closed".to_string(),
-                    true,
-                )]
-            })?;
+                if guest_out.passed && guest_out.issues.is_empty() {
+                    return Ok(());
+                }
+                let issues = guest_out
+                    .issues
+                    .into_iter()
+                    .map(|issue| {
+                        let validator = if issue.validator.trim().is_empty() {
+                            plugin_name.to_string()
+                        } else {
+                            issue.validator
+                        };
+                        let mut out =
+                            ValidationIssue::new(validator, issue.path, issue.message, issue.fatal);
+                        if let Some(rule_id) = issue.rule_id.filter(|r| !r.trim().is_empty()) {
+                            out = out.with_rule_id(rule_id);
+                        }
+                        if let Some(hint) = issue.remediation_hint.filter(|h| !h.trim().is_empty())
+                        {
+                            out = out.with_remediation_hint(hint);
+                        }
+                        out
+                    })
+                    .collect();
+                Err(issues)
+            }
+            WasmRuntime::Extism(tx) => {
+                let input_payload = json!({
+                    "candidate": ctx.candidate,
+                    "file_path": ctx.file_path.as_deref().and_then(|p| p.to_str()),
+                    "language": language_from_context(ctx),
+                    "config": self.plugin_config,
+                });
+                let input_json = serde_json::to_string(&input_payload).map_err(|e| {
+                    vec![ValidationIssue::new(
+                        self.plugin_name,
+                        None,
+                        format!("failed to serialize wasm validator input: {e}"),
+                        true,
+                    )]
+                })?;
 
-        reply_rx.await.map_err(|_| {
-            vec![ValidationIssue::new(
-                self.plugin_name,
-                None,
-                "Wasm validator worker dropped reply".to_string(),
-                true,
-            )]
-        })?
+                let (reply_tx, reply_rx) = oneshot::channel();
+                tx.send(WasmCall {
+                    input_json,
+                    reply: reply_tx,
+                })
+                .map_err(|_| {
+                    vec![ValidationIssue::new(
+                        self.plugin_name,
+                        None,
+                        "Wasm validator worker channel closed".to_string(),
+                        true,
+                    )]
+                })?;
+
+                reply_rx.await.map_err(|_| {
+                    vec![ValidationIssue::new(
+                        self.plugin_name,
+                        None,
+                        "Wasm validator worker dropped reply".to_string(),
+                        true,
+                    )]
+                })?
+            }
+        }
     }
 }
 
@@ -425,9 +513,13 @@ mod tests {
         let issues = fail_validator.validate(&ctx).await.unwrap_err();
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].validator, "custom_fail");
+        assert_eq!(issues[0].rule_id.as_deref(), Some("NO_TODO"));
         assert_eq!(issues[0].path.as_deref(), Some("src/lib.rs:3"));
-        assert!(issues[0].message.contains("NO_TODO"));
-        assert!(issues[0].message.contains("Implement handler"));
+        assert_eq!(issues[0].message, "TODO disallowed");
+        assert_eq!(
+            issues[0].remediation_hint.as_deref(),
+            Some("Implement handler")
+        );
         assert!(issues[0].fatal);
     }
 
@@ -462,18 +554,37 @@ mod tests {
         );
     }
 
-    #[test]
-    fn custom_section_extractor_reads_rigor_rules_v1_and_host_fn_builds() {
+    #[tokio::test]
+    async fn custom_section_extractor_and_manifest_only_distilled_pack_execute() {
         let base = compile_wat("(module (memory 1) (export \"memory\" (memory 0)))");
-        let manifest = br#"{"pack_name":"custom","rules":[]}"#;
+        let manifest = br#"{"pack_name":"distilled","pack_version":"0.1.0","rules":[{"id":"NO_PANIC","path_glob":"*.rs","evaluator":{"kind":"contains_deny","needle":"panic!()"},"message":"Avoid panic!()","remediation_hint":"Return Result","fatal":false}]}"#;
         let bundled = append_custom_section(&base, CUSTOM_SECTION_NAME, manifest);
 
         let extracted = extract_custom_section_host(&bundled, CUSTOM_SECTION_NAME).unwrap();
         assert_eq!(extracted, manifest);
         assert!(extract_custom_section_host(&bundled, "missing_section").is_none());
 
-        // Also compiles cleanly with rigor_manifest config key injected and host fn bound.
-        let _validator =
+        // Manifest-only distilled pack executes cleanly without requiring a compiled validate export.
+        let validator =
             WasmValidator::from_bytes("distilled", bundled, 1_000_000, 500, json!({})).unwrap();
+        let bad_ctx = ValidationContext {
+            candidate: "pub fn f() { panic!(); }".to_string(),
+            file_path: Some(std::path::PathBuf::from("src/lib.rs")),
+            ..Default::default()
+        };
+        let issues = validator.validate(&bad_ctx).await.unwrap_err();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].rule_id.as_deref(), Some("NO_PANIC"));
+        assert_eq!(issues[0].remediation_hint.as_deref(), Some("Return Result"));
+
+        let ok_ctx = ValidationContext {
+            candidate: "pub fn f() -> i32 { 1 }".to_string(),
+            file_path: Some(std::path::PathBuf::from("src/lib.rs")),
+            ..Default::default()
+        };
+        assert!(validator.validate(&ok_ctx).await.is_ok());
+
+        // A bare Wasm module with neither `validate` export nor `rigor_rules_v1` manifest errors cleanly.
+        assert!(WasmValidator::from_bytes("empty", base, 1_000_000, 500, json!({})).is_err());
     }
 }

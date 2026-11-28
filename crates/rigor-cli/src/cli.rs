@@ -153,13 +153,25 @@ pub struct ValidateArgs {
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
-    /// Prompt string to send through ExecutionEngine
+    /// Prompt string to send through ExecutionEngine (or pipe prompt on stdin)
     #[arg(conflicts_with = "prompt_file")]
     pub prompt: Option<String>,
 
     /// Read prompt from a file path
     #[arg(long)]
     pub prompt_file: Option<PathBuf>,
+
+    /// Optional system prompt prepended to the conversation
+    #[arg(long)]
+    pub system: Option<String>,
+
+    /// Explicit JSON Schema path override
+    #[arg(long)]
+    pub schema: Option<PathBuf>,
+
+    /// Optional workspace-relative target file path (for AST language detection & adaptive hints)
+    #[arg(long)]
+    pub target_path: Option<PathBuf>,
 
     /// Print structured AuditReceipt summary to stderr
     #[arg(long)]

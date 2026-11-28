@@ -1,13 +1,14 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use rigor_core::{
-    parse_prompt_directive, resolve_effective_policy, ChatMessage, CredentialMap, EngineError,
-    ExecutionEngine, ExecutionRequest, RigorConfig, RigorLevel, Role, TelemetrySink,
-    ValidationContext,
+    parse_prompt_directive, resolve_effective_policy_with_overrides, AuditReceipt, ChatMessage,
+    CredentialMap, EngineError, ExecutionEngine, ExecutionRequest, RigorConfig, RigorLevel, Role,
+    TelemetrySink, ValidationContext,
 };
 use rigor_providers::MultiProviderRouter;
 use rigor_validators::ValidatorRegistry;
@@ -25,7 +26,23 @@ pub async fn execute(
     let (prompt_directive, cleaned_prompt) = parse_prompt_directive(&raw_prompt);
 
     let cfg = RigorConfig::load(config_path)?;
-    let policy = resolve_effective_policy(&cfg, level_override, prompt_directive);
+    let schema_override = if let Some(schema_path) = &args.schema {
+        let raw = fs::read_to_string(schema_path)
+            .with_context(|| format!("failed to read schema `{}`", schema_path.display()))?;
+        let val: serde_json::Value = serde_json::from_str(&raw)
+            .with_context(|| format!("invalid JSON in schema `{}`", schema_path.display()))?;
+        Some(val)
+    } else {
+        None
+    };
+
+    let policy = resolve_effective_policy_with_overrides(
+        &cfg,
+        level_override,
+        prompt_directive,
+        None,
+        schema_override.clone(),
+    );
 
     let cwd = std::env::current_dir().ok();
     let validators = Arc::new(ValidatorRegistry::from_config_with_base(
@@ -40,13 +57,25 @@ pub async fn execute(
     }
 
     let mut val_ctx = ValidationContext {
-        workspace_root: cwd,
+        file_path: args.target_path.clone(),
+        workspace_root: cwd.clone(),
         ..Default::default()
     };
-    val_ctx.schema_override = policy.schema.clone();
+    val_ctx.schema_override = schema_override.or_else(|| policy.schema.clone());
+
+    let mut messages = Vec::new();
+    if let Some(sys) = args
+        .system
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        messages.push(ChatMessage::new(Role::System, sys));
+    }
+    messages.push(ChatMessage::new(Role::User, cleaned_prompt));
 
     let req = ExecutionRequest {
-        messages: vec![ChatMessage::new(Role::User, cleaned_prompt)],
+        messages,
         policy: policy.clone(),
         credentials: CredentialMap::new(),
         validation_ctx_template: val_ctx,
@@ -57,6 +86,7 @@ pub async fn execute(
 
     match engine.run(req).await {
         Ok(res) => {
+            persist_audit_receipt(&cfg, cwd.as_deref(), &res.audit);
             println!("{}", res.output);
             if args.audit {
                 eprintln!(
@@ -81,6 +111,11 @@ pub async fn execute(
             Ok(ExitCode::SUCCESS)
         }
         Err(err) => {
+            if let EngineError::MaxRetriesExceeded { audit, .. }
+            | EngineError::AbortedByDecisionModel { audit, .. } = &err
+            {
+                persist_audit_receipt(&cfg, cwd.as_deref(), audit);
+            }
             eprintln!("[RIGOR {}] ✗ {err}", policy.level);
             if let EngineError::MaxRetriesExceeded { issues, .. }
             | EngineError::AbortedByDecisionModel { issues, .. } = &err
@@ -97,6 +132,26 @@ pub async fn execute(
     }
 }
 
+fn persist_audit_receipt(cfg: &RigorConfig, cwd: Option<&Path>, receipt: &AuditReceipt) {
+    let Some(ref raw_path) = cfg.default.audit_log_path else {
+        return;
+    };
+    let path = if raw_path.is_relative() {
+        cwd.map(|root| root.join(raw_path))
+            .unwrap_or_else(|| raw_path.clone())
+    } else {
+        raw_path.clone()
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(line) = serde_json::to_string(receipt) {
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
 fn load_prompt(args: &RunArgs) -> Result<String> {
     if let Some(p) = &args.prompt {
         return Ok(p.clone());
@@ -105,5 +160,14 @@ fn load_prompt(args: &RunArgs) -> Result<String> {
         return fs::read_to_string(path)
             .with_context(|| format!("failed to read prompt file `{}`", path.display()));
     }
-    bail!("provide a prompt argument or `--prompt-file <PATH>`")
+    if !std::io::stdin().is_terminal() {
+        let mut buf = String::new();
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .context("failed to read prompt from stdin")?;
+        if !buf.trim().is_empty() {
+            return Ok(buf);
+        }
+    }
+    bail!("provide a prompt argument, `--prompt-file <PATH>`, or pipe a prompt on stdin")
 }

@@ -546,3 +546,58 @@ description = "Validate Rust implementation"
     // 3) Stage 1 passes
     assert_eq!(resps[2]["result"]["isError"], false);
 }
+
+#[test]
+fn cli_validate_recursively_walks_directories_and_skips_ignored_dirs() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("src/nested")).unwrap();
+    std::fs::create_dir_all(dir.path().join("target/debug")).unwrap();
+    std::fs::write(
+        dir.path().join("rigor.toml"),
+        "[default]\nlevel = \"L2\"\n[validators.ast]\nlanguages = [\"rust\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("src/ok.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        dir.path().join("src/nested/broken.rs"),
+        "pub fn broken( -> i32 { }\n",
+    )
+    .unwrap();
+    // Broken file inside `target/` must be ignored during recursive directory walk
+    std::fs::write(
+        dir.path().join("target/debug/ignored.rs"),
+        "pub fn ignored( { }\n",
+    )
+    .unwrap();
+
+    let bad = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", ".", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    let bad_json: Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(bad_json["passed"], false);
+    assert_eq!(bad_json["files"].as_array().unwrap().len(), 2);
+
+    // Fixing nested file makes recursive `rigor validate .` pass despite broken target/ file
+    std::fs::write(
+        dir.path().join("src/nested/broken.rs"),
+        "pub fn fixed() -> i32 { 2 }\n",
+    )
+    .unwrap();
+    let ok = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", ".", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stdout: {}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
+    let ok_json: Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(ok_json["passed"], true);
+    assert_eq!(ok_json["files"].as_array().unwrap().len(), 2);
+}

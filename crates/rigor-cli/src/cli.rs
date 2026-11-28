@@ -119,7 +119,11 @@ pub struct InitArgs {
 
 #[derive(Debug, Args)]
 pub struct ValidateArgs {
-    /// File path to validate
+    /// Positional file or directory path(s) to validate recursively
+    #[arg(value_name = "PATH", conflicts_with_all = ["file", "stdin"])]
+    pub targets: Vec<PathBuf>,
+
+    /// File or directory path to validate
     #[arg(long, conflicts_with = "stdin")]
     pub file: Option<PathBuf>,
 

@@ -56,6 +56,10 @@ async fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
             cmd_install::execute(args)?;
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Uninstall(args) => {
+            cmd_install::execute_uninstall(args)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Stats(args) => {
             cmd_telemetry::execute_stats(args, cfg_path, db_path)?;
             Ok(ExitCode::SUCCESS)

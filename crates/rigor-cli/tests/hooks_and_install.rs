@@ -602,4 +602,53 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
     assert!(dir.path().join(".gemini/skills/rigor/SKILL.md").is_file());
     assert!(dir.path().join(".cursor/rules/rigor.mdc").is_file());
     assert!(dir.path().join(".cursor/mcp.json").is_file());
+
+    // Uninstall dry-run must leave all files intact
+    let dry_un = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["uninstall", "--all", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(dry_un.status.success());
+    assert!(dir.path().join(".claude/skills/rigor/SKILL.md").is_file());
+
+    // Real uninstall removes ONLY Rigor entries while preserving pre-existing user hooks/keys/rules
+    let un = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["uninstall", "--all"])
+        .output()
+        .unwrap();
+    assert!(
+        un.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&un.stderr)
+    );
+
+    assert!(!dir.path().join(".claude/skills/rigor/SKILL.md").exists());
+    assert!(!dir.path().join(".gemini/skills/rigor/SKILL.md").exists());
+    assert!(!dir.path().join(".cursor/rules/rigor.mdc").exists());
+
+    let claude_after_un: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join(".claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claude_after_un["model"], "claude-sonnet-4-6");
+    assert_eq!(
+        claude_after_un["hooks"]["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let agents_after_un = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+    assert!(agents_after_un.contains("# Project Rules"));
+    assert!(agents_after_un.contains("Keep code clean."));
+    assert!(!agents_after_un.contains("<!-- rigor:start -->"));
+
+    let mcp_after_un: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join(".mcp.json")).unwrap())
+            .unwrap();
+    assert!(mcp_after_un["mcpServers"]["existing"].is_object());
+    assert!(mcp_after_un["mcpServers"].get("rigor").is_none());
 }

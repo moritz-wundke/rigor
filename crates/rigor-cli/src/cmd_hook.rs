@@ -167,7 +167,7 @@ fn detect_agent_from_payload(payload: &Value) -> HookAgent {
     if payload.get("conversation_id").is_some()
         || matches!(
             event_name,
-            "postToolUse" | "preToolUse" | "beforeSubmitPrompt" | "stop"
+            "postToolUse" | "preToolUse" | "beforeShellExecution" | "beforeSubmitPrompt" | "stop"
         )
         || matches!(tool_name, "StrReplace" | "Shell")
     {
@@ -194,7 +194,9 @@ fn resolve_event(raw: &str, payload: &Value) -> Result<HookEvent> {
     };
 
     match candidate.trim().to_ascii_lowercase().as_str() {
-        "pre-tool" | "pretool" | "pretooluse" | "beforetool" => Ok(HookEvent::PreTool),
+        "pre-tool" | "pretool" | "pretooluse" | "beforetool" | "beforeshellexecution" => {
+            Ok(HookEvent::PreTool)
+        }
         "post-tool" | "posttool" | "posttooluse" | "aftertool" => Ok(HookEvent::PostTool),
         "stop" | "afteragent" => Ok(HookEvent::Stop),
         "user-prompt" | "userprompt" | "userpromptsubmit" | "beforeagent"
@@ -303,7 +305,7 @@ fn handle_pre_tool(
     }
 
     let tool_name = extract_tool_name(payload).unwrap_or("");
-    if !is_shell_tool(tool_name) {
+    if !tool_name.is_empty() && !is_shell_tool(tool_name) {
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -314,12 +316,19 @@ fn handle_pre_tool(
         .and_then(Value::as_str)
         .or_else(|| input.as_str())
         .unwrap_or("");
+    if command.trim().is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
 
     if let Some(reason) =
         detect_unsafe_shell_command(command, cfg.validators.ast.sql_allow_destructive)
     {
-        let issue =
-            ValidationIssue::new("pre_tool_safety", Some(tool_name.to_string()), reason, true);
+        let label = if tool_name.is_empty() {
+            "shell"
+        } else {
+            tool_name
+        };
+        let issue = ValidationIssue::new("pre_tool_safety", Some(label.to_string()), reason, true);
         return Ok(emit_failure(policy, agent, 1, &[issue]));
     }
 

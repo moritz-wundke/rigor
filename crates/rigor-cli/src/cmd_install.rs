@@ -290,6 +290,15 @@ fn plan_claude_settings(path: PathBuf) -> Result<PlannedWrite> {
 
     merge_hook_entry(
         hooks,
+        "PreToolUse",
+        json!({
+            "matcher": "Bash",
+            "hooks": [{ "type": "command", "command": "rigor hook --agent claude pre-tool" }]
+        }),
+        &path,
+    )?;
+    merge_hook_entry(
+        hooks,
         "PostToolUse",
         json!({
             "matcher": "Write|Edit|MultiEdit",
@@ -359,6 +368,12 @@ fn plan_cursor_hooks(path: PathBuf) -> Result<PlannedWrite> {
 
     merge_hook_entry(
         hooks,
+        "beforeShellExecution",
+        json!({ "command": "rigor hook --agent cursor pre-tool" }),
+        &path,
+    )?;
+    merge_hook_entry(
+        hooks,
         "postToolUse",
         json!({ "command": "rigor hook --agent cursor post-tool" }),
         &path,
@@ -383,6 +398,15 @@ fn plan_gemini_settings(path: PathBuf) -> Result<PlannedWrite> {
     let mut root = read_json_object(&path)?;
     let hooks = ensure_object_field(&mut root, "hooks", &path)?;
 
+    merge_hook_entry(
+        hooks,
+        "BeforeTool",
+        json!({
+            "matcher": "run_shell_command",
+            "hooks": [{ "type": "command", "command": "rigor hook --agent gemini pre-tool" }]
+        }),
+        &path,
+    )?;
     merge_hook_entry(
         hooks,
         "AfterTool",

@@ -200,6 +200,33 @@ fn codex_cursor_and_gemini_payloads_normalize_identically() {
         }),
     );
     assert_eq!(pre_ok.status.code(), Some(0));
+
+    // Cursor beforeShellExecution (top-level command, no tool_name) blocks destructive SQL
+    let cursor_pre_bad = run_hook(
+        dir.path(),
+        &["--agent", "auto", "beforeShellExecution"],
+        &json!({
+            "conversation_id": "norm-cursor",
+            "hook_event_name": "beforeShellExecution",
+            "command": "psql -c \"TRUNCATE TABLE invoices;\""
+        }),
+    );
+    assert_eq!(cursor_pre_bad.status.code(), Some(2));
+
+    // Gemini BeforeTool blocks destructive shell command and emits JSON block decision
+    let gemini_pre_bad = run_hook(
+        dir.path(),
+        &["--agent", "auto", "BeforeTool"],
+        &json!({
+            "session_id": "norm-gemini",
+            "hook_event_name": "BeforeTool",
+            "tool_name": "run_shell_command",
+            "tool_input": { "command": "rm -rf /" }
+        }),
+    );
+    assert_eq!(gemini_pre_bad.status.code(), Some(2));
+    let gemini_pre_json: Value = serde_json::from_slice(&gemini_pre_bad.stdout).unwrap();
+    assert_eq!(gemini_pre_json["decision"], "block");
 }
 
 #[test]
@@ -451,9 +478,13 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
         std::fs::read_to_string(dir.path().join(".vscode/mcp.json")).unwrap()
     );
 
-    // Verify pre-existing keys & hooks were preserved alongside Rigor's additions
+    // Verify pre-existing keys & hooks were preserved alongside Rigor's additions (including PreToolUse)
     let claude_json: Value = serde_json::from_str(&claude_after_1).unwrap();
     assert_eq!(claude_json["model"], "claude-sonnet-4-6");
+    assert_eq!(
+        claude_json["hooks"]["PreToolUse"].as_array().unwrap().len(),
+        1
+    );
     assert_eq!(
         claude_json["hooks"]["PostToolUse"]
             .as_array()
@@ -490,10 +521,21 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
     assert!(!empty_cwd.path().join(".claude").exists());
 
     let cursor_json: Value = serde_json::from_str(&cursor_after_1).unwrap();
+    assert_eq!(
+        cursor_json["hooks"]["beforeShellExecution"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(cursor_json["hooks"]["stop"].as_array().unwrap().len(), 2);
 
     let gemini_json: Value = serde_json::from_str(&gemini_after_1).unwrap();
     assert_eq!(gemini_json["theme"], "dark");
+    assert_eq!(
+        gemini_json["hooks"]["BeforeTool"].as_array().unwrap().len(),
+        1
+    );
     assert_eq!(
         gemini_json["hooks"]["AfterTool"].as_array().unwrap().len(),
         2

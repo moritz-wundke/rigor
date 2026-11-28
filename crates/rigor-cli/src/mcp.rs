@@ -15,6 +15,7 @@ use rigor_validators::ValidatorRegistry;
 use serde_json::{json, Value};
 
 use crate::cli::{config_base_dir, open_telemetry_store, McpArgs};
+use crate::cmd_stage;
 
 /// Runtime context for the stdio MCP server.
 pub struct McpContext {
@@ -199,6 +200,21 @@ fn tools_list_payload() -> Value {
                         "path": { "type": "string", "description": "Optional target file path for structural glob matching" }
                     }
                 }
+            },
+            {
+                "name": "verify_stage",
+                "description": "Execute a declared [[stages]] choreography stage, enforcing prior stage prerequisites and locking verified artifacts.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "stage": { "type": "string", "description": "Stage name declared in [[stages]] of rigor.toml" },
+                        "candidate": { "type": "string", "description": "Inline artifact content to verify" },
+                        "path": { "type": "string", "description": "Optional workspace-relative file path to verify" },
+                        "artifact_id": { "type": "string", "description": "Optional logical artifact ID" },
+                        "language": { "type": "string", "description": "Optional language hint" }
+                    },
+                    "required": ["stage"]
+                }
             }
         ]
     })
@@ -213,6 +229,7 @@ async fn handle_tool_call(
         "verify_output" => handle_verify_output(args, ctx).await,
         "validate_file" => handle_validate_file(args, ctx).await,
         "get_adaptive_hints" => handle_get_adaptive_hints(args, ctx),
+        "verify_stage" => handle_verify_stage(args, ctx).await,
         _ => Err((-32601, format!("Unknown tool: {tool_name}"))),
     }
 }
@@ -463,4 +480,80 @@ fn handle_get_adaptive_hints(
         "content": [{ "type": "text", "text": text }],
         "isError": false
     }))
+}
+
+async fn handle_verify_stage(
+    args: &Value,
+    ctx: &McpContext,
+) -> std::result::Result<Value, (i32, String)> {
+    let stage = args
+        .get("stage")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            (
+                -32602,
+                "Missing required string argument `stage`".to_string(),
+            )
+        })?;
+
+    let (content, file_path) = if let Some(raw_path) = args.get("path").and_then(Value::as_str) {
+        let safe = resolve_safe_workspace_path(&ctx.workspace_root, raw_path)?;
+        let text = fs::read_to_string(&safe)
+            .map_err(|e| (-32602, format!("Failed to read `{raw_path}`: {e}")))?;
+        (text, Some(safe))
+    } else if let Some(candidate) = args.get("candidate").and_then(Value::as_str) {
+        (candidate.to_string(), None)
+    } else {
+        return Err((
+            -32602,
+            "Provide either `candidate` or `path` for `verify_stage`".to_string(),
+        ));
+    };
+
+    let artifact_id = args
+        .get("artifact_id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{stage}-artifact"));
+    let lang = args.get("language").and_then(Value::as_str);
+
+    match cmd_stage::run_stage_in_workspace(
+        &ctx.config,
+        &ctx.validators,
+        &ctx.workspace_root,
+        stage,
+        artifact_id,
+        content,
+        file_path,
+        lang,
+    )
+    .await
+    {
+        Ok(outcome) => {
+            let text = serde_json::to_string_pretty(&json!({
+                "passed": true,
+                "stage": outcome.stage,
+                "artifact_id": outcome.verified_artifact.id,
+                "verified_upstream": outcome.verified_upstream.keys().collect::<Vec<_>>(),
+            }))
+            .unwrap_or_default();
+            Ok(json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": false
+            }))
+        }
+        Err(err) => {
+            let text = serde_json::to_string_pretty(&json!({
+                "passed": false,
+                "stage": stage,
+                "error": err.to_string(),
+            }))
+            .unwrap_or_default();
+            Ok(json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": true
+            }))
+        }
+    }
 }

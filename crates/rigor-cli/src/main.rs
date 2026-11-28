@@ -7,6 +7,7 @@ mod cmd_init;
 mod cmd_install;
 mod cmd_proxy;
 mod cmd_run;
+mod cmd_stage;
 mod cmd_telemetry;
 mod cmd_validate;
 mod mcp;
@@ -67,6 +68,7 @@ async fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
             cmd_distill::execute(args, cfg_path, db_path)?;
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Stage(args) => cmd_stage::execute(args, cfg_path).await,
     }
 }
 

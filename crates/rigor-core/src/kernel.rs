@@ -188,7 +188,7 @@ pub enum StageError {
 }
 
 /// Outcome returned when a [`ProcessStage`] completes and locks its verified artifact.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageExecutionOutcome {
     pub stage: String,
     pub verified_artifact: Artifact,
@@ -213,6 +213,12 @@ impl ProcessStateMachine {
             gates: gate_map,
             verified_artifacts: BTreeMap::new(),
         }
+    }
+
+    /// Seeds the state machine with previously persisted verified stage artifacts.
+    pub fn with_verified_artifacts(mut self, verified: BTreeMap<String, Artifact>) -> Self {
+        self.verified_artifacts = verified;
+        self
     }
 
     /// Returns all currently verified upstream stage artifacts.

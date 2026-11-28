@@ -21,7 +21,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rigor_core::{
-    EffectivePolicy, RigorConfig, ValidationContext, ValidationIssue, Validator, ValidatorRunner,
+    Artifact, ArtifactKind, Diagnostic, EffectivePolicy, Gate, ProcessStage, RigorConfig,
+    ValidationContext, ValidationIssue, Validator, ValidatorRunner, Verdict,
 };
 use thiserror::Error;
 
@@ -131,6 +132,40 @@ impl ValidatorRegistry {
         self.validators.insert(name.into(), validator);
     }
 
+    /// Resolves every gate referenced by `stages` (registered validators or built-in packs)
+    /// into [`Gate`] adapters suitable for [`rigor_core::ProcessStateMachine`].
+    pub fn build_gates_for_stages(
+        &self,
+        stages: &[ProcessStage],
+        workspace_root: Option<PathBuf>,
+    ) -> Result<Vec<Arc<dyn Gate>>, ValidatorInitError> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut gates: Vec<Arc<dyn Gate>> = Vec::new();
+
+        for stage in stages {
+            for gate_id in &stage.gate_ids {
+                if !seen.insert(gate_id.clone()) {
+                    continue;
+                }
+                if let Some(validator) = self.validators.get(gate_id) {
+                    gates.push(Arc::new(ValidatorGateAdapter {
+                        id: gate_id.clone(),
+                        validator: Arc::clone(validator),
+                        workspace_root: workspace_root.clone(),
+                    }));
+                } else if let Some(pack) = BuiltinPack::from_name(gate_id) {
+                    let built: Arc<dyn Validator> = Arc::from(pack.build_validator()?);
+                    gates.push(Arc::new(ValidatorGateAdapter {
+                        id: gate_id.clone(),
+                        validator: built,
+                        workspace_root: workspace_root.clone(),
+                    }));
+                }
+            }
+        }
+        Ok(gates)
+    }
+
     /// Resolves the ordered list of validators active for `policy` and runs every one of them,
     /// aggregating all `ValidationIssue`s into a single pass.
     pub async fn validate_for_level(
@@ -191,6 +226,45 @@ impl ValidatorRunner for ValidatorRegistry {
         ctx: &ValidationContext,
     ) -> Result<(), Vec<ValidationIssue>> {
         ValidatorRegistry::validate_for_level(self, policy, ctx).await
+    }
+}
+
+struct ValidatorGateAdapter {
+    id: String,
+    validator: Arc<dyn Validator>,
+    workspace_root: Option<PathBuf>,
+}
+
+#[async_trait]
+impl Gate for ValidatorGateAdapter {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn evaluate(&self, artifact: &Artifact) -> Verdict {
+        let language = match &artifact.kind {
+            ArtifactKind::StructuredJson => Some("json".to_string()),
+            ArtifactKind::Sql => Some("sql".to_string()),
+            ArtifactKind::SourceCode { language } => Some(language.clone()),
+            _ => None,
+        };
+        let ctx = ValidationContext {
+            candidate: artifact.content.clone(),
+            language,
+            file_path: artifact.file_path.clone(),
+            workspace_root: self.workspace_root.clone(),
+            schema_override: None,
+            content_type: None,
+        };
+
+        match self.validator.validate(&ctx).await {
+            Ok(()) => Verdict::Pass {
+                artifacts: vec![artifact.clone()],
+            },
+            Err(issues) => Verdict::Fail {
+                diagnostics: issues.iter().map(Diagnostic::from_issue).collect(),
+            },
+        }
     }
 }
 

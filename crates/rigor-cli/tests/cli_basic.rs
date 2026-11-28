@@ -325,7 +325,7 @@ fn cli_mcp_stdio_handles_initialize_list_verify_and_traversal_guard() {
 
     assert_eq!(lines[1]["id"], 2);
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3);
+    assert_eq!(tools.len(), 4);
 
     // verify_output invalid -> isError: true
     assert_eq!(lines[2]["id"], 3);
@@ -361,4 +361,106 @@ fn cli_mcp_stdio_handles_initialize_list_verify_and_traversal_guard() {
     let hints_body: Value =
         serde_json::from_str(lines[9]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(hints_body["status"], "nominal");
+}
+
+#[test]
+fn cli_stage_and_mcp_verify_stage_enforce_multi_stage_choreography() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("rigor.toml"),
+        r#"
+[[stages]]
+name = "spec"
+gate_ids = ["json-strict"]
+description = "Validate JSON spec"
+
+[[stages]]
+name = "impl"
+gate_ids = ["code-ast"]
+required_prior_stages = ["spec"]
+description = "Validate Rust implementation"
+"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("spec.json"), r#"{"endpoint": "/v1/pay"}"#).unwrap();
+    std::fs::write(dir.path().join("impl.rs"), "pub fn pay() -> i32 { 1 }\n").unwrap();
+
+    // Running stage 2 before stage 1 fails (PrerequisiteStageIncomplete)
+    let blocked = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["stage", "run", "impl", "--file", "impl.rs", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(blocked.status.code(), Some(1));
+    let blocked_json: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(blocked_json["passed"], false);
+    assert!(blocked_json["error"]
+        .as_str()
+        .unwrap()
+        .contains("prerequisite"));
+
+    // Passing stage 1 locks spec artifact
+    let spec_ok = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["stage", "run", "spec", "--file", "spec.json", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(spec_ok.status.code(), Some(0));
+
+    // Now stage 2 succeeds and reports verified_upstream = ["spec"]
+    let impl_ok = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["stage", "run", "impl", "--file", "impl.rs", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(impl_ok.status.code(), Some(0));
+    let impl_json: Value = serde_json::from_slice(&impl_ok.stdout).unwrap();
+    assert_eq!(impl_json["passed"], true);
+    assert_eq!(impl_json["verified_upstream"][0], "spec");
+
+    // Status reflects both verified; reset clears state
+    let status = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["stage", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let status_json: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status_json["stages"][0]["status"], "verified");
+    assert_eq!(status_json["stages"][1]["status"], "verified");
+
+    let reset = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["stage", "reset"])
+        .output()
+        .unwrap();
+    assert!(reset.status.success());
+
+    // MCP `verify_stage` executes stage 1 via stdio JSON-RPC
+    let mut mcp = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["mcp", "--workspace", dir.path().to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = mcp.stdin.take().unwrap();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_stage",
+                "arguments": { "stage": "spec", "path": "spec.json" }
+            }
+        });
+        writeln!(stdin, "{}", serde_json::to_string(&req).unwrap()).unwrap();
+    }
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert!(mcp_out.status.success());
+    let resp: Value =
+        serde_json::from_str(String::from_utf8(mcp_out.stdout).unwrap().trim()).unwrap();
+    assert_eq!(resp["result"]["isError"], false);
 }

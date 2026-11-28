@@ -104,6 +104,9 @@ pub enum Commands {
 
     /// Execute and inspect multi-stage deterministic choreography (`[[stages]]`)
     Stage(StageArgs),
+
+    /// List built-in validator packs, core validators, and active strictness levels
+    Packs(PacksArgs),
 }
 
 #[derive(Debug, Args)]
@@ -316,6 +319,13 @@ pub struct StageRunArgs {
     pub lang: Option<String>,
 
     /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PacksArgs {
+    /// Emit machine-readable JSON pack catalog
     #[arg(long)]
     pub json: bool,
 }

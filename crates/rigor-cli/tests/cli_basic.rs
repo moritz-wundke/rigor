@@ -692,3 +692,44 @@ fn cli_validate_skips_symlinks_and_runs_command_validator_once_per_directory() {
         "workspace command validator should run once per invocation, got: {runs}"
     );
 }
+
+#[test]
+fn cli_packs_lists_builtin_packs_and_active_levels() {
+    let dir = TempDir::new().unwrap();
+    let init = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["init", "--preset", "unity"])
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+
+    let out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["packs", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let validators = parsed["validators"].as_array().unwrap();
+    let unity = validators
+        .iter()
+        .find(|v| v["id"] == "unity-architecture")
+        .expect("unity-architecture pack must be listed");
+    assert_eq!(unity["kind"], "builtin-pack");
+    assert!(unity["active_levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l == "L2"));
+
+    // Plain table output also succeeds
+    let text_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .arg("packs")
+        .output()
+        .unwrap();
+    assert!(text_out.status.success());
+    let stdout = String::from_utf8_lossy(&text_out.stdout);
+    assert!(stdout.contains("security-all"));
+    assert!(stdout.contains("unity-architecture"));
+}

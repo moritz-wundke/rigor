@@ -5,6 +5,7 @@ mod cmd_distill;
 mod cmd_hook;
 mod cmd_init;
 mod cmd_install;
+mod cmd_packs;
 mod cmd_proxy;
 mod cmd_run;
 mod cmd_stage;
@@ -73,6 +74,10 @@ async fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Stage(args) => cmd_stage::execute(args, cfg_path).await,
+        Commands::Packs(args) => {
+            cmd_packs::execute(args, cfg_path)?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 

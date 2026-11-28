@@ -29,6 +29,7 @@ pub fn hold_and_verify_sse(
     req: ExecutionRequest,
     protocol: SseProtocol,
     response_model: String,
+    include_usage: bool,
 ) -> Response {
     let level = req.policy.level;
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(32);
@@ -87,7 +88,9 @@ pub fn hold_and_verify_sse(
         };
 
         match result {
-            Ok(res) => replay_verified_events(&tx, protocol, &response_model, &res).await,
+            Ok(res) => {
+                replay_verified_events(&tx, protocol, &response_model, &res, include_usage).await
+            }
             Err(err) => emit_error_events(&tx, protocol, &err).await,
         }
     });
@@ -103,13 +106,25 @@ async fn replay_verified_events(
     protocol: SseProtocol,
     model: &str,
     res: &ExecutionResult,
+    include_usage: bool,
 ) {
     let chunks = chunk_utf8(&res.output, CHUNK_CHAR_SIZE);
     let events = match protocol {
-        SseProtocol::Anthropic => {
-            wire_anthropic::build_sse_events(model, &res.audit.request_id, &chunks)
-        }
-        SseProtocol::OpenAi => wire_openai::build_sse_events(model, &res.audit.request_id, &chunks),
+        SseProtocol::Anthropic => wire_anthropic::build_sse_events(
+            model,
+            &res.audit.request_id,
+            &chunks,
+            res.audit.total_input_tokens,
+            res.audit.total_output_tokens,
+        ),
+        SseProtocol::OpenAi => wire_openai::build_sse_events(
+            model,
+            &res.audit.request_id,
+            &chunks,
+            res.audit.total_input_tokens,
+            res.audit.total_output_tokens,
+            include_usage,
+        ),
     };
     for evt in events {
         if tx.send(Ok(evt)).await.is_err() {

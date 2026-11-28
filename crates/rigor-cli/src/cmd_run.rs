@@ -50,6 +50,8 @@ pub async fn execute(
         policy: policy.clone(),
         credentials: CredentialMap::new(),
         validation_ctx_template: val_ctx,
+        max_tokens: None,
+        temperature: None,
         store_error_traces: false,
     };
 

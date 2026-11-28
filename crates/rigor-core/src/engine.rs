@@ -24,6 +24,10 @@ pub struct ExecutionRequest {
     pub policy: EffectivePolicy,
     pub credentials: CredentialMap,
     pub validation_ctx_template: ValidationContext,
+    /// Optional caller-requested token budget forwarded to the provider.
+    pub max_tokens: Option<u32>,
+    /// Optional caller-requested sampling temperature (used when the level policy does not pin one).
+    pub temperature: Option<f32>,
     /// Opt-in flag to record sanitized error traces in `AuditReceipt` (default: `false`).
     pub store_error_traces: bool,
 }
@@ -207,8 +211,8 @@ impl ExecutionEngine {
                 .generate(GenerateRequest {
                     model: current_model.clone(),
                     messages: conversation.clone(),
-                    temperature: req.policy.policy.temperature,
-                    max_tokens: None,
+                    temperature: req.policy.policy.temperature.or(req.temperature),
+                    max_tokens: req.max_tokens,
                     schema: req.policy.schema.clone(),
                     credentials: req.credentials.clone(),
                 })
@@ -451,8 +455,8 @@ impl ExecutionEngine {
             .generate(GenerateRequest {
                 model: req.policy.models.generator.clone(),
                 messages: req.messages.clone(),
-                temperature: req.policy.policy.temperature,
-                max_tokens: None,
+                temperature: req.policy.policy.temperature.or(req.temperature),
+                max_tokens: req.max_tokens,
                 schema: req.policy.schema.clone(),
                 credentials: req.credentials.clone(),
             })
@@ -893,6 +897,8 @@ mod tests {
             policy,
             credentials: CredentialMap::new(),
             validation_ctx_template: ValidationContext::default(),
+            max_tokens: None,
+            temperature: None,
             store_error_traces: false,
         }
     }

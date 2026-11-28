@@ -80,6 +80,8 @@ async fn execution_engine_heals_schema_and_rhai_violations_with_real_registry() 
             policy,
             credentials: CredentialMap::new(),
             validation_ctx_template: ValidationContext::default(),
+            max_tokens: None,
+            temperature: None,
             store_error_traces: false,
         })
         .await

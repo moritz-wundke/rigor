@@ -65,6 +65,8 @@ pub(crate) async fn run_l4_consensus(
         let policy = req.policy.clone();
         let messages = initial_messages.to_vec();
         let credentials = req.credentials.clone();
+        let req_temperature = req.temperature;
+        let req_max_tokens = req.max_tokens;
         let mut ctx = req.validation_ctx_template.clone();
         if ctx.schema_override.is_none() {
             ctx.schema_override = policy.schema.clone();
@@ -75,8 +77,8 @@ pub(crate) async fn run_l4_consensus(
                 .generate(GenerateRequest {
                     model: policy.models.generator.clone(),
                     messages,
-                    temperature: policy.policy.temperature,
-                    max_tokens: None,
+                    temperature: policy.policy.temperature.or(req_temperature),
+                    max_tokens: req_max_tokens,
                     schema: policy.schema.clone(),
                     credentials,
                 })

@@ -324,6 +324,8 @@ async fn handle_verify_output(
                 policy,
                 credentials: CredentialMap::new(),
                 validation_ctx_template: val_ctx,
+                max_tokens: None,
+                temperature: None,
                 store_error_traces: false,
             };
             match engine.run(exec_req).await {

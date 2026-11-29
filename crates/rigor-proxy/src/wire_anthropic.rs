@@ -3,7 +3,7 @@ use axum::http::HeaderMap;
 use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, ValidationContext};
+use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, TokenUsage, ValidationContext};
 use serde_json::{json, Value};
 
 use crate::headers::{
@@ -104,7 +104,6 @@ pub async fn handle_messages(
             exec_req,
             SseProtocol::Anthropic,
             response_model,
-            false,
         ));
     }
 
@@ -133,8 +132,7 @@ pub fn build_sse_events(
     model: &str,
     request_id: &str,
     chunks: &[String],
-    input_tokens: u64,
-    output_tokens: u64,
+    usage: TokenUsage,
 ) -> Vec<Event> {
     let mut events = Vec::with_capacity(chunks.len() + 5);
 
@@ -150,7 +148,7 @@ pub fn build_sse_events(
                     "content": [],
                     "stop_reason": null,
                     "stop_sequence": null,
-                    "usage": { "input_tokens": input_tokens, "output_tokens": 0 }
+                    "usage": { "input_tokens": usage.input_tokens, "output_tokens": 0 }
                 }
             })
             .to_string(),
@@ -192,7 +190,7 @@ pub fn build_sse_events(
             json!({
                 "type": "message_delta",
                 "delta": { "stop_reason": "end_turn", "stop_sequence": null },
-                "usage": { "output_tokens": output_tokens }
+                "usage": { "output_tokens": usage.output_tokens }
             })
             .to_string(),
         ),

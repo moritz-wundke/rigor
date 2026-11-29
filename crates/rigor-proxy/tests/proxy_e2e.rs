@@ -150,6 +150,7 @@ async fn proxy_forwards_usage_and_max_tokens_and_temperature_on_openai_json_and_
         .header("x-rigor-level", "L1")
         .json(&json!({
             "model": "openai/gpt-4o",
+            "max_completion_tokens": null,
             "max_tokens": 256,
             "temperature": 0.4,
             "messages": [{ "role": "user", "content": "Hello" }]
@@ -163,7 +164,8 @@ async fn proxy_forwards_usage_and_max_tokens_and_temperature_on_openai_json_and_
     assert_eq!(body["usage"]["completion_tokens"], 18);
     assert_eq!(body["usage"]["total_tokens"], 60);
 
-    // Streaming OpenAI with stream_options.include_usage=true emits final usage chunk
+    // Streaming OpenAI with stream_options.include_usage=true emits `"usage": null` on earlier chunks
+    // and real token usage on the final chunk
     let sse_resp = client
         .post(format!("http://{addr}/v1/chat/completions"))
         .header("x-rigor-level", "L1")
@@ -179,6 +181,7 @@ async fn proxy_forwards_usage_and_max_tokens_and_temperature_on_openai_json_and_
         .unwrap();
     assert_eq!(sse_resp.status(), 200);
     let sse_text = sse_resp.text().await.unwrap();
+    assert!(sse_text.contains("\"usage\":null"), "sse: {sse_text}");
     assert!(sse_text.contains("\"total_tokens\":60"), "sse: {sse_text}");
 
     let params = llm.seen_params.lock().unwrap();

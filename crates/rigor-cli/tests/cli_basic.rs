@@ -418,7 +418,7 @@ description = "Validate Rust implementation"
     assert_eq!(impl_json["passed"], true);
     assert_eq!(impl_json["verified_upstream"][0], "spec");
 
-    // Status reflects both verified; reset clears state
+    // Status reflects both verified
     let status = Command::new(rigor_bin())
         .current_dir(dir.path())
         .args(["stage", "status", "--json"])
@@ -429,6 +429,39 @@ description = "Validate Rust implementation"
     assert_eq!(status_json["stages"][0]["status"], "verified");
     assert_eq!(status_json["stages"][1]["status"], "verified");
 
+    // Re-running stage 1 with a new valid artifact invalidates downstream stage 2
+    let spec_rerun = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["stage", "run", "spec", "--file", "spec.json", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(spec_rerun.status.code(), Some(0));
+    let after_rerun = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["stage", "status", "--json"])
+        .output()
+        .unwrap();
+    let after_rerun_json: Value = serde_json::from_slice(&after_rerun.stdout).unwrap();
+    assert_eq!(after_rerun_json["stages"][0]["status"], "verified");
+    assert_eq!(after_rerun_json["stages"][1]["status"], "ready");
+
+    // Failing stage 1 removes its verified state and re-blocks stage 2
+    std::fs::write(dir.path().join("bad_spec.json"), "{invalid json").unwrap();
+    let spec_fail = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["stage", "run", "spec", "--file", "bad_spec.json", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(spec_fail.status.code(), Some(1));
+    let after_fail = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["stage", "status", "--json"])
+        .output()
+        .unwrap();
+    let after_fail_json: Value = serde_json::from_slice(&after_fail.stdout).unwrap();
+    assert_eq!(after_fail_json["stages"][0]["status"], "ready");
+    assert_eq!(after_fail_json["stages"][1]["status"], "blocked");
+
     let reset = Command::new(rigor_bin())
         .current_dir(dir.path())
         .args(["stage", "reset"])
@@ -436,7 +469,10 @@ description = "Validate Rust implementation"
         .unwrap();
     assert!(reset.status.success());
 
-    // MCP `verify_stage` executes stage 1 via stdio JSON-RPC
+    // MCP `verify_stage`:
+    // 1) blocks stage 2 when stage 1 is unverified
+    // 2) surfaces structured diagnostics on validation failure
+    // 3) succeeds on stage 1 happy path
     let mut mcp = Command::new(rigor_bin())
         .current_dir(dir.path())
         .args(["mcp", "--workspace", dir.path().to_str().unwrap()])
@@ -447,20 +483,66 @@ description = "Validate Rust implementation"
         .unwrap();
     {
         let mut stdin = mcp.stdin.take().unwrap();
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "verify_stage",
-                "arguments": { "stage": "spec", "path": "spec.json" }
-            }
-        });
-        writeln!(stdin, "{}", serde_json::to_string(&req).unwrap()).unwrap();
+        let reqs = [
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "verify_stage",
+                    "arguments": { "stage": "impl", "path": "impl.rs" }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "verify_stage",
+                    "arguments": { "stage": "spec", "path": "bad_spec.json" }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "verify_stage",
+                    "arguments": { "stage": "spec", "path": "spec.json" }
+                }
+            }),
+        ];
+        for req in reqs {
+            writeln!(stdin, "{}", serde_json::to_string(&req).unwrap()).unwrap();
+        }
     }
     let mcp_out = mcp.wait_with_output().unwrap();
     assert!(mcp_out.status.success());
-    let resp: Value =
-        serde_json::from_str(String::from_utf8(mcp_out.stdout).unwrap().trim()).unwrap();
-    assert_eq!(resp["result"]["isError"], false);
+    let stdout = String::from_utf8(mcp_out.stdout).unwrap();
+    let resps: Vec<Value> = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(resps.len(), 3);
+
+    // 1) Blocked stage 2
+    assert_eq!(resps[0]["result"]["isError"], true);
+    let blocked_mcp: Value =
+        serde_json::from_str(resps[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(blocked_mcp["passed"], false);
+    assert!(blocked_mcp["error"]
+        .as_str()
+        .unwrap()
+        .contains("prerequisite"));
+
+    // 2) Validation failure returns structured diagnostics
+    assert_eq!(resps[1]["result"]["isError"], true);
+    let failed_mcp: Value =
+        serde_json::from_str(resps[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(failed_mcp["passed"], false);
+    assert!(!failed_mcp["diagnostics"].as_array().unwrap().is_empty());
+
+    // 3) Stage 1 passes
+    assert_eq!(resps[2]["result"]["isError"], false);
 }

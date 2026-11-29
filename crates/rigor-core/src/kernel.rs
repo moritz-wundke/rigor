@@ -188,7 +188,7 @@ pub enum StageError {
 }
 
 /// Outcome returned when a [`ProcessStage`] completes and locks its verified artifact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageExecutionOutcome {
     pub stage: String,
     pub verified_artifact: Artifact,

@@ -516,40 +516,36 @@ async fn handle_verify_stage(
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| format!("{stage}-artifact"));
-    let lang = args.get("language").and_then(Value::as_str);
+    let lang_hint = args
+        .get("language")
+        .and_then(Value::as_str)
+        .map(str::to_string);
 
-    match cmd_stage::run_stage_in_workspace(
-        &ctx.config,
-        &ctx.validators,
-        &ctx.workspace_root,
-        stage,
+    let req = cmd_stage::StageRunRequest {
+        stage: stage.to_string(),
         artifact_id,
         content,
         file_path,
-        lang,
-    )
-    .await
-    {
+        lang_hint,
+    };
+
+    let stage_result =
+        cmd_stage::run_stage_in_workspace(&ctx.config, &ctx.validators, &ctx.workspace_root, req)
+            .await
+            .map_err(|err| (-32603, err.to_string()))?;
+
+    match stage_result {
         Ok(outcome) => {
-            let text = serde_json::to_string_pretty(&json!({
-                "passed": true,
-                "stage": outcome.stage,
-                "artifact_id": outcome.verified_artifact.id,
-                "verified_upstream": outcome.verified_upstream.keys().collect::<Vec<_>>(),
-            }))
-            .unwrap_or_default();
+            let text = serde_json::to_string_pretty(&cmd_stage::stage_outcome_json(&outcome))
+                .unwrap_or_default();
             Ok(json!({
                 "content": [{ "type": "text", "text": text }],
                 "isError": false
             }))
         }
         Err(err) => {
-            let text = serde_json::to_string_pretty(&json!({
-                "passed": false,
-                "stage": stage,
-                "error": err.to_string(),
-            }))
-            .unwrap_or_default();
+            let text = serde_json::to_string_pretty(&cmd_stage::stage_error_json(stage, &err))
+                .unwrap_or_default();
             Ok(json!({
                 "content": [{ "type": "text", "text": text }],
                 "isError": true

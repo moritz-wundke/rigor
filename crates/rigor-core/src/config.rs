@@ -543,7 +543,7 @@ impl RigorConfig {
         let partial: PartialRigorConfig =
             toml::from_str(toml_str).map_err(|source| ConfigError::Parse {
                 path: source_label.to_path_buf(),
-                source,
+                source: Box::new(source),
             })?;
         self.apply_overlay(partial);
         self.validate()?;
@@ -703,7 +703,7 @@ fn read_partial_toml(path: &Path) -> Result<PartialRigorConfig, ConfigError> {
     })?;
     toml::from_str(&content).map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
-        source,
+        source: Box::new(source),
     })
 }
 

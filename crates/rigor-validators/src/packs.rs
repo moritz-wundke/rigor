@@ -40,6 +40,73 @@ pub enum BuiltinPack {
 }
 
 impl BuiltinPack {
+    /// Returns every built-in starter pack in deterministic display order.
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::SqlSafe,
+            Self::JsonStrict,
+            Self::CodeAst,
+            Self::SecretsScan,
+            Self::PiiGuard,
+            Self::SecurityAll,
+            Self::ArchAst,
+            Self::UnityAsmdef,
+            Self::UnityCSharp,
+            Self::UnitySeparation,
+            Self::UnityArchitecture,
+        ]
+    }
+
+    /// Canonical identifier used in `rigor.toml` `[levels.*].validators`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::SqlSafe => "sql-safe",
+            Self::JsonStrict => "json-strict",
+            Self::CodeAst => "code-ast",
+            Self::SecretsScan => "secrets-scan",
+            Self::PiiGuard => "pii-guard",
+            Self::SecurityAll => "security-all",
+            Self::ArchAst => "arch-ast",
+            Self::UnityAsmdef => "unity-asmdef",
+            Self::UnityCSharp => "unity-csharp",
+            Self::UnitySeparation => "unity-separation",
+            Self::UnityArchitecture => "unity-architecture",
+        }
+    }
+
+    /// Concise human-readable description of what this pack enforces.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::SqlSafe => {
+                "Strict SQL AST parser blocking DROP, TRUNCATE, and unfiltered DELETE/UPDATE"
+            }
+            Self::JsonStrict => "Strict JSON syntax check even without an explicit JSON Schema",
+            Self::CodeAst => {
+                "Multi-language Tree-sitter syntax check (Rust, Python, TypeScript, JSON, C#)"
+            }
+            Self::SecretsScan => {
+                "Regex + Shannon entropy scanner for API keys, JWTs, and private keys"
+            }
+            Self::PiiGuard => "Checksum-verified PII/PHI detector (Luhn cards, IBAN, SSN)",
+            Self::SecurityAll => "Composite security pack combining secrets-scan and pii-guard",
+            Self::ArchAst => {
+                "Tree-sitter S-expression architectural guard (default Rust safety rules)"
+            }
+            Self::UnityAsmdef => {
+                "Unity .asmdef DAG cycle detection, layer direction, and Editor/Test isolation"
+            }
+            Self::UnityCSharp => {
+                "Unity C# hot-loop allocation/lookup and MonoBehaviour encapsulation gate"
+            }
+            Self::UnitySeparation => {
+                "Unity #if UNITY_EDITOR preprocessor guard and /Domain/ purity gate"
+            }
+            Self::UnityArchitecture => {
+                "Composite Unity pack (unity-asmdef + unity-csharp + unity-separation)"
+            }
+        }
+    }
+
     /// Parses a built-in pack identifier.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {

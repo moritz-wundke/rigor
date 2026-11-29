@@ -692,3 +692,113 @@ fn cli_validate_skips_symlinks_and_runs_command_validator_once_per_directory() {
         "workspace command validator should run once per invocation, got: {runs}"
     );
 }
+
+#[test]
+fn cli_packs_lists_builtin_packs_and_active_levels() {
+    let dir = TempDir::new().unwrap();
+    let init = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["init", "--preset", "unity"])
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+
+    let out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["packs", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let validators = parsed["validators"].as_array().unwrap();
+    let unity = validators
+        .iter()
+        .find(|v| v["id"] == "unity-architecture")
+        .expect("unity-architecture pack must be listed");
+    assert_eq!(unity["kind"], "builtin-pack");
+    assert!(unity["active_levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l == "L2"));
+
+    // Plain table output also succeeds
+    let text_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .arg("packs")
+        .output()
+        .unwrap();
+    assert!(text_out.status.success());
+    let stdout = String::from_utf8_lossy(&text_out.stdout);
+    assert!(stdout.contains("security-all"));
+    assert!(stdout.contains("unity-architecture"));
+}
+
+#[test]
+fn cli_packs_matches_runtime_activation_for_sql_aliases_case_and_custom_entries() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("rigor.toml"),
+        r#"
+[levels.L1]
+validators = ["Schema", "tree-sitter-gate"]
+
+[levels.L2]
+validators = ["ast", "my_wasm", "unconfigured_custom"]
+
+[validators.ast]
+languages = ["rust", "sql"]
+
+[validators.my_wasm]
+wasm = ".rigor/packs/custom.wasm"
+
+[validators.unconfigured_custom]
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["packs", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let validators = parsed["validators"].as_array().unwrap();
+    let find_row = |id: &str| {
+        validators
+            .iter()
+            .find(|v| v["id"] == id)
+            .unwrap_or_else(|| panic!("missing pack row `{id}`"))
+    };
+
+    // Case-sensitive core lookup: "Schema" in L1 must not mark `schema` active on L1
+    let schema_levels = find_row("schema")["active_levels"].as_array().unwrap();
+    assert!(!schema_levels.iter().any(|l| l == "L1"));
+
+    // Pack alias: "tree-sitter-gate" in L1 activates `arch-ast`
+    let arch_levels = find_row("arch-ast")["active_levels"].as_array().unwrap();
+    assert!(arch_levels.iter().any(|l| l == "L1"));
+
+    // Implicit `sql` via `ast` when "sql" is in validators.ast.languages
+    let sql_levels = find_row("sql")["active_levels"].as_array().unwrap();
+    assert!(sql_levels.iter().any(|l| l == "L2"));
+
+    // Custom entry with `wasm` path is `custom-wasm` and active on L2
+    let my_wasm = find_row("my_wasm");
+    assert_eq!(my_wasm["kind"], "custom-wasm");
+    assert!(my_wasm["active_levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l == "L2"));
+
+    // Custom entry without `wasm` path is not misclassified as `custom-wasm` or active
+    let unconfigured = find_row("unconfigured_custom");
+    assert_eq!(unconfigured["kind"], "custom");
+    assert!(unconfigured["active_levels"].as_array().unwrap().is_empty());
+}

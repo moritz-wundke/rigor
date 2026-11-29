@@ -11,6 +11,7 @@ use crate::headers::{attach_streaming_headers, ProxyHttpError};
 use crate::state::ProxyState;
 use crate::wire_anthropic;
 use crate::wire_openai;
+use crate::wire_responses;
 
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(2);
 const CHUNK_CHAR_SIZE: usize = 64;
@@ -20,6 +21,7 @@ const CHUNK_CHAR_SIZE: usize = 64;
 pub enum SseProtocol {
     Anthropic,
     OpenAi { include_usage: bool },
+    OpenAiResponses,
 }
 
 /// Spawns `ExecutionEngine::run` in the background while emitting `: rigor-validating`
@@ -124,6 +126,9 @@ async fn replay_verified_events(
             usage,
             include_usage,
         ),
+        SseProtocol::OpenAiResponses => {
+            wire_responses::build_sse_events(model, &res.audit.request_id, &chunks, usage)
+        }
     };
     for evt in events {
         if tx.send(Ok(evt)).await.is_err() {
@@ -146,7 +151,7 @@ async fn emit_error_events(
         }
     });
     match protocol {
-        SseProtocol::Anthropic => {
+        SseProtocol::Anthropic | SseProtocol::OpenAiResponses => {
             let _ = tx
                 .send(Ok(Event::default()
                     .event("error")

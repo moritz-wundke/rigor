@@ -162,37 +162,187 @@ pub fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-/// Updates the latest `user` message in a raw Anthropic/OpenAI JSON payload
-/// with the directive-stripped prompt text before passthrough.
+/// `X-Rigor-Mode` header value used when forwarding tool-calling turns directly upstream.
+pub const MODE_TOOL_PASSTHROUGH: &str = "tool-passthrough";
+
+/// Returns the current UNIX timestamp in whole seconds.
+pub fn unix_timestamp_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Updates the latest `user` message in a raw Anthropic/OpenAI/Responses JSON payload
+/// with the directive-stripped prompt text before passthrough, without clobbering tool blocks.
 pub fn strip_directive_in_raw_body(raw_body: &mut serde_json::Value, cleaned: &[ChatMessage]) {
     let Some(cleaned_user) = cleaned.iter().rev().find(|m| m.role == Role::User) else {
         return;
     };
-    let Some(msgs) = raw_body.get_mut("messages").and_then(|m| m.as_array_mut()) else {
+
+    if let Some(msgs) = raw_body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+        if let Some(last_user) = msgs
+            .iter_mut()
+            .rev()
+            .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+        {
+            replace_text_content(last_user, &cleaned_user.content);
+        }
         return;
-    };
-    if let Some(last_user) = msgs
-        .iter_mut()
-        .rev()
-        .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
-    {
-        last_user["content"] = serde_json::Value::String(cleaned_user.content.clone());
+    }
+
+    if let Some(input) = raw_body.get_mut("input") {
+        if input.is_string() {
+            *input = serde_json::Value::String(cleaned_user.content.clone());
+        } else if let Some(items) = input.as_array_mut() {
+            if let Some(last_user) = items.iter_mut().rev().find(|item| {
+                let is_tool_item = matches!(
+                    item.get("type").and_then(|t| t.as_str()),
+                    Some("function_call") | Some("function_call_output")
+                );
+                !is_tool_item
+                    && matches!(
+                        item.get("role").and_then(|r| r.as_str()),
+                        Some("user") | None
+                    )
+            }) {
+                replace_text_content(last_user, &cleaned_user.content);
+            }
+        }
     }
 }
 
-/// Forwards a raw JSON payload directly to `upstream_url` when `RigorLevel::Off` is active,
-/// streaming the upstream response back with `X-Rigor-Level: off` and zero validator overhead.
+fn replace_text_content(msg: &mut serde_json::Value, cleaned_text: &str) {
+    let Some(content) = msg.get_mut("content") else {
+        return;
+    };
+    if content.is_string() {
+        *content = serde_json::Value::String(cleaned_text.to_string());
+    } else if let Some(blocks) = content.as_array_mut() {
+        let has_tool_block = blocks.iter().any(|b| {
+            matches!(
+                b.get("type").and_then(|t| t.as_str()),
+                Some("tool_use") | Some("tool_result")
+            )
+        });
+        if !has_tool_block {
+            if let Some(text_block) = blocks.iter_mut().rev().find(|b| {
+                matches!(
+                    b.get("type").and_then(|t| t.as_str()),
+                    Some("text") | Some("input_text")
+                )
+            }) {
+                text_block["text"] = serde_json::Value::String(cleaned_text.to_string());
+            }
+        }
+    }
+}
+
+/// Returns `true` when an incoming Anthropic/OpenAI/Responses payload carries tool definitions
+/// or tool-call/tool-result blocks that must be preserved via upstream passthrough.
+pub fn has_tool_payload(body: &serde_json::Value) -> bool {
+    if body
+        .get("tools")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        return true;
+    }
+    if body
+        .get("functions")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        return true;
+    }
+    if body.get("function_call").is_some_and(|v| !v.is_null()) {
+        return true;
+    }
+    if let Some(msgs) = body.get("messages").and_then(|v| v.as_array()) {
+        for msg in msgs {
+            if matches!(
+                msg.get("role").and_then(|r| r.as_str()),
+                Some("tool") | Some("function")
+            ) {
+                return true;
+            }
+            if msg
+                .get("tool_calls")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| !arr.is_empty())
+                || msg.get("function_call").is_some_and(|v| !v.is_null())
+            {
+                return true;
+            }
+            if has_tool_content_blocks(msg) {
+                return true;
+            }
+        }
+    }
+    if let Some(items) = body.get("input").and_then(|v| v.as_array()) {
+        for item in items {
+            if matches!(
+                item.get("type").and_then(|t| t.as_str()),
+                Some("function_call") | Some("function_call_output")
+            ) {
+                return true;
+            }
+            if matches!(
+                item.get("role").and_then(|r| r.as_str()),
+                Some("tool") | Some("function")
+            ) {
+                return true;
+            }
+            if has_tool_content_blocks(item) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_tool_content_blocks(msg: &serde_json::Value) -> bool {
+    msg.get("content")
+        .and_then(|c| c.as_array())
+        .is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                matches!(
+                    block.get("type").and_then(|t| t.as_str()),
+                    Some("tool_use") | Some("tool_result")
+                )
+            })
+        })
+}
+
+/// Forwards a raw JSON payload directly to `upstream_url`, preserving `level`, an optional
+/// `X-Rigor-Mode` header (e.g. `tool-passthrough`), and optional BYOK `X-Provider-Key-*` fallback auth.
+#[allow(clippy::too_many_arguments)]
 pub async fn proxy_passthrough(
     client: &reqwest::Client,
     upstream_url: &str,
     incoming_headers: &HeaderMap,
     forward_header_names: &[&str],
+    byok_fallback: Option<(&str, &str, bool)>,
     body: serde_json::Value,
+    level: RigorLevel,
+    mode: Option<&str>,
 ) -> Result<Response, ProxyHttpError> {
     let mut req = client.post(upstream_url).json(&body);
     for &hdr in forward_header_names {
         if let Some(val) = header_str(incoming_headers, hdr) {
             req = req.header(hdr, val);
+        }
+    }
+    if let Some((byok_hdr, target_hdr, bearer_prefix)) = byok_fallback {
+        if header_str(incoming_headers, target_hdr).is_none() {
+            if let Some(key) = header_str(incoming_headers, byok_hdr) {
+                let val = if bearer_prefix {
+                    format!("Bearer {key}")
+                } else {
+                    key.to_string()
+                };
+                req = req.header(target_hdr, val);
+            }
         }
     }
 
@@ -208,7 +358,10 @@ pub async fn proxy_passthrough(
             builder = builder.header("content-type", v);
         }
     }
-    builder = builder.header("x-rigor-level", RigorLevel::Off.as_str());
+    builder = builder.header("x-rigor-level", level.as_str());
+    if let Some(m) = mode {
+        builder = builder.header("x-rigor-mode", m);
+    }
 
     let stream = upstream_resp.bytes_stream();
     Ok(builder

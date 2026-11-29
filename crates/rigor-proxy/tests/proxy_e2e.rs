@@ -496,3 +496,286 @@ async fn target_path_header_injects_adaptive_hints_and_blocks_traversal() {
         &[Some("src/api/orders.rs".to_string())]
     );
 }
+
+#[tokio::test]
+async fn models_endpoint_responses_api_and_tool_calling_passthrough() {
+    // Mock upstream server handling tool-calling passthrough
+    let upstream_app = axum::Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            Json(json!({
+                "id": "msg_tool_up",
+                "type": "message",
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "read_file",
+                    "input": { "path": "Cargo.toml" }
+                }]
+            }))
+        }),
+    );
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(upstream_listener, upstream_app).await.unwrap();
+    });
+
+    let mut cfg = RigorConfig::default();
+    cfg.providers.insert(
+        "anthropic".to_string(),
+        ProviderConfig {
+            base_url: Some(format!("http://{upstream_addr}")),
+            ..Default::default()
+        },
+    );
+
+    let llm = Arc::new(MockLlm::new(vec![
+        r#"{"bad": true}"#,
+        r#"{"answer": 42}"#,
+        r#"{"answer": 99}"#,
+    ]));
+    let (addr, _) = spawn_proxy(llm, cfg, None).await;
+    let client = reqwest::Client::new();
+
+    // 1. GET /v1/models
+    let models_resp = client
+        .get(format!("http://{addr}/v1/models"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), 200);
+    let models_json: Value = models_resp.json().await.unwrap();
+    assert_eq!(models_json["object"], "list");
+    assert!(!models_json["data"].as_array().unwrap().is_empty());
+
+    // 2. POST /v1/responses non-streaming with text.format json_schema self-healing
+    let resp = client
+        .post(format!("http://{addr}/v1/responses"))
+        .header("x-rigor-level", "L1")
+        .json(&json!({
+            "model": "openai/gpt-5",
+            "instructions": "Return JSON",
+            "input": "Compute answer",
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "ans",
+                    "schema": {
+                        "type": "object",
+                        "required": ["answer"],
+                        "properties": { "answer": { "type": "integer" } }
+                    }
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("x-rigor-attempts").unwrap(), "2");
+    let resp_json: Value = resp.json().await.unwrap();
+    assert_eq!(resp_json["object"], "response");
+    assert_eq!(resp_json["output_text"], r#"{"answer": 42}"#);
+
+    // 3. POST /v1/responses streaming SSE
+    let sse = client
+        .post(format!("http://{addr}/v1/responses"))
+        .header("x-rigor-level", "L1")
+        .json(&json!({
+            "model": "openai/gpt-5",
+            "stream": true,
+            "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "Hi" }] }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status(), 200);
+    let sse_text = sse.text().await.unwrap();
+    assert!(sse_text.contains(": rigor-validating"));
+    assert!(sse_text.contains("event: response.output_text.delta"));
+    assert!(sse_text.contains("event: response.completed"));
+
+    // 4. Tool-calling request on /v1/messages preserves tool_use via tool-passthrough
+    let tool_resp = client
+        .post(format!("http://{addr}/v1/messages"))
+        .header("x-rigor-level", "L2")
+        .json(&json!({
+            "model": "claude-sonnet-4-6",
+            "tools": [{ "name": "read_file", "description": "Read a file", "input_schema": { "type": "object" } }],
+            "messages": [{ "role": "user", "content": "Read Cargo.toml" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tool_resp.status(), 200);
+    assert_eq!(
+        tool_resp.headers().get("x-rigor-mode").unwrap(),
+        "tool-passthrough"
+    );
+    let tool_json: Value = tool_resp.json().await.unwrap();
+    assert_eq!(tool_json["content"][0]["type"], "tool_use");
+}
+
+#[tokio::test]
+async fn models_owned_by_responses_sse_usage_and_passthrough_hardening() {
+    let captured_auth: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let auth_clone = Arc::clone(&captured_auth);
+    let bodies_clone = Arc::clone(&captured_bodies);
+    let upstream_app = axum::Router::new()
+        .route(
+            "/v1/responses",
+            post(
+                move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                    let auth_clone = Arc::clone(&auth_clone);
+                    let bodies_clone = Arc::clone(&bodies_clone);
+                    async move {
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        auth_clone.lock().unwrap().push(auth);
+                        bodies_clone.lock().unwrap().push(body);
+                        Json(
+                            json!({ "id": "resp_up", "object": "response", "status": "completed" }),
+                        )
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|| async {
+                Json(json!({
+                    "id": "chatcmpl_fn_up",
+                    "object": "chat.completion",
+                    "choices": [{ "index": 0, "message": { "role": "assistant", "content": "ok" } }]
+                }))
+            }),
+        );
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(upstream_listener, upstream_app).await.unwrap();
+    });
+
+    let mut cfg = RigorConfig::default();
+    cfg.models.generator = "bare-local-model".to_string();
+    cfg.providers.insert(
+        "openai".to_string(),
+        ProviderConfig {
+            base_url: Some(format!("http://{upstream_addr}/v1")),
+            ..Default::default()
+        },
+    );
+
+    let llm = Arc::new(MockLlm::new(vec![r#"{"answer": 7}"#]));
+    let (addr, _) = spawn_proxy(llm, cfg, None).await;
+    let client = reqwest::Client::new();
+
+    // 1. GET /v1/models sets owned_by = "rigor" for bare model IDs (without `/`)
+    let models_json: Value = client
+        .get(format!("http://{addr}/v1/models"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bare = models_json["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "bare-local-model")
+        .expect("bare-local-model must be listed");
+    assert_eq!(bare["owned_by"], "rigor");
+
+    // 2. POST /v1/responses SSE response.completed includes `output` and `usage`
+    let sse = client
+        .post(format!("http://{addr}/v1/responses"))
+        .header("x-rigor-level", "L1")
+        .json(&json!({
+            "model": "openai/gpt-5",
+            "stream": true,
+            "input": "Hi"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status(), 200);
+    let sse_text = sse.text().await.unwrap();
+    let completed_data = sse_text
+        .split("\n\n")
+        .find(|block| block.contains("event: response.completed"))
+        .and_then(|block| block.lines().find_map(|l| l.strip_prefix("data: ")))
+        .expect("response.completed event missing");
+    let completed_json: Value = serde_json::from_str(completed_data).unwrap();
+    assert_eq!(
+        completed_json["response"]["output"][0]["content"][0]["text"],
+        r#"{"answer": 7}"#
+    );
+    assert!(completed_json["response"]["usage"]["total_tokens"].is_u64());
+
+    // 3. POST /v1/responses passthrough strips `/rigor off` and forwards X-Provider-Key-OpenAI as Bearer
+    let off_resp = client
+        .post(format!("http://{addr}/v1/responses"))
+        .header("x-provider-key-openai", "sk-byok-test-123")
+        .json(&json!({
+            "model": "gpt-5",
+            "input": "/rigor off Hello upstream"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(off_resp.status(), 200);
+    assert_eq!(off_resp.headers().get("x-rigor-level").unwrap(), "off");
+
+    // 4. POST /v1/responses follow-up with `function_call_output` triggers tool-passthrough
+    let tool_followup = client
+        .post(format!("http://{addr}/v1/responses"))
+        .header("x-rigor-level", "L2")
+        .json(&json!({
+            "model": "gpt-5",
+            "input": [
+                { "type": "function_call_output", "call_id": "call_1", "output": "42" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tool_followup.status(), 200);
+    assert_eq!(
+        tool_followup.headers().get("x-rigor-mode").unwrap(),
+        "tool-passthrough"
+    );
+
+    {
+        let auths = captured_auth.lock().unwrap();
+        assert_eq!(auths[0].as_deref(), Some("Bearer sk-byok-test-123"));
+        let bodies = captured_bodies.lock().unwrap();
+        assert_eq!(bodies[0]["input"], "Hello upstream");
+    }
+
+    // 5. Legacy OpenAI `role: "function"` / `functions` passes through instead of 400
+    let legacy_fn = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("x-rigor-level", "L2")
+        .json(&json!({
+            "model": "gpt-5",
+            "messages": [
+                { "role": "user", "content": "What is the weather?" },
+                { "role": "function", "name": "get_weather", "content": "{\"temp\":22}" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy_fn.status(), 200);
+    assert_eq!(
+        legacy_fn.headers().get("x-rigor-mode").unwrap(),
+        "tool-passthrough"
+    );
+}

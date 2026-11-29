@@ -7,8 +7,9 @@ use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, TokenUsage, Va
 use serde_json::{json, Value};
 
 use crate::headers::{
-    attach_rigor_headers, header_str, parse_request_meta, proxy_passthrough,
+    attach_rigor_headers, has_tool_payload, header_str, parse_request_meta, proxy_passthrough,
     strip_directive_and_resolve_policy, strip_directive_in_raw_body, ProxyHttpError,
+    MODE_TOOL_PASSTHROUGH,
 };
 use crate::sse::{hold_and_verify_sse, SseProtocol};
 use crate::state::ProxyState;
@@ -47,7 +48,8 @@ pub async fn handle_messages(
         target_model.clone(),
     );
 
-    if policy.level == RigorLevel::Off {
+    let is_tool_turn = has_tool_payload(&raw_body);
+    if policy.level == RigorLevel::Off || is_tool_turn {
         strip_directive_in_raw_body(&mut raw_body, &messages);
         let base_url = state
             .config
@@ -57,12 +59,16 @@ pub async fn handle_messages(
             .unwrap_or("https://api.anthropic.com")
             .trim_end_matches('/');
         let upstream_url = format!("{base_url}/v1/messages");
+        let mode = is_tool_turn.then_some(MODE_TOOL_PASSTHROUGH);
         return proxy_passthrough(
             &state.http_client,
             &upstream_url,
             &headers,
             &["x-api-key", "anthropic-version", "authorization"],
+            Some(("x-provider-key-anthropic", "x-api-key", false)),
             raw_body,
+            policy.level,
+            mode,
         )
         .await;
     }

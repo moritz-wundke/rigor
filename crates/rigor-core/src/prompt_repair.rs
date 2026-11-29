@@ -8,7 +8,7 @@ pub fn error_signature(issues: &[ValidationIssue]) -> String {
         .map(|i| {
             (
                 i.validator.as_str(),
-                i.rule_id.as_deref().unwrap_or(""),
+                i.rule_id.as_deref().map(str::trim).unwrap_or(""),
                 i.path.as_deref().unwrap_or(""),
                 i.message.as_str(),
             )
@@ -44,7 +44,12 @@ pub fn format_issues(issues: &[ValidationIssue]) -> Vec<String> {
     issues
         .iter()
         .map(|i| {
-            let label = match i.rule_id.as_deref().filter(|r| !r.trim().is_empty()) {
+            let label = match i
+                .rule_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+            {
                 Some(rule_id) => format!("[{}/{rule_id}]", i.validator),
                 None => format!("[{}]", i.validator),
             };
@@ -52,12 +57,12 @@ pub fn format_issues(issues: &[ValidationIssue]) -> Vec<String> {
                 Some(p) => format!("{label} ({p}): {}", i.message),
                 None => format!("{label}: {}", i.message),
             };
-            match i
+            let hint = i
                 .remediation_hint
                 .as_deref()
-                .map(str::trim)
-                .filter(|h| !h.is_empty())
-            {
+                .map(|h| h.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|h| !h.is_empty());
+            match hint {
                 Some(hint) => format!("{base} — Hint: {hint}"),
                 None => base,
             }
@@ -144,5 +149,38 @@ mod tests {
         assert!(msg.content.contains("UNITY_HOT_LOOP"));
         assert!(msg.content.contains("Cache GetComponent<T>() in Awake()"));
         assert!(msg.content.contains("Repair hint: Use serialized field"));
+    }
+
+    #[test]
+    fn normalizes_whitespace_and_multiline_rule_id_and_hints() {
+        let none_id = ValidationIssue::new("ast", None, "bad", false);
+        let empty_id = ValidationIssue::new("ast", None, "bad", false).with_rule_id("");
+        let blank_id = ValidationIssue::new("ast", None, "bad", false)
+            .with_rule_id("   ")
+            .with_remediation_hint(" \n\t ");
+        assert_eq!(
+            error_signature(std::slice::from_ref(&none_id)),
+            error_signature(std::slice::from_ref(&empty_id))
+        );
+        assert_eq!(
+            error_signature(&[none_id]),
+            error_signature(std::slice::from_ref(&blank_id))
+        );
+        assert_eq!(format_issues(&[blank_id])[0], "[ast]: bad");
+
+        let padded = ValidationIssue::new("sec", None, "leak", false)
+            .with_rule_id("  SEC001  ")
+            .with_remediation_hint("Rotate key\n  and load from env");
+        let clean = ValidationIssue::new("sec", None, "leak", false).with_rule_id("SEC001");
+        assert_eq!(
+            error_signature(std::slice::from_ref(&padded)),
+            error_signature(&[clean])
+        );
+        let bullet = &format_issues(&[padded])[0];
+        assert!(!bullet.contains('\n'));
+        assert_eq!(
+            bullet,
+            "[sec/SEC001]: leak — Hint: Rotate key and load from env"
+        );
     }
 }

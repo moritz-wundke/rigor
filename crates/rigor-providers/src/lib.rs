@@ -182,12 +182,9 @@ fn build_decide_prompt(req: &DecideRequest) -> String {
 }
 
 fn format_issues_hint(issues: &[ValidationIssue]) -> String {
-    issues
-        .iter()
-        .map(|i| match &i.path {
-            Some(p) => format!("- [{}] ({p}): {}", i.validator, i.message),
-            None => format!("- [{}]: {}", i.validator, i.message),
-        })
+    rigor_core::prompt_repair::format_issues(issues)
+        .into_iter()
+        .map(|line| format!("- {line}"))
         .collect::<Vec<_>>()
         .join("\n")
 }

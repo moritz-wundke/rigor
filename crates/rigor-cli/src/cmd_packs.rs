@@ -1,11 +1,18 @@
 use std::path::Path;
 
 use anyhow::Result;
-use rigor_core::RigorConfig;
-use rigor_validators::BuiltinPack;
+use rigor_core::{RigorConfig, RigorLevel};
+use rigor_validators::{BuiltinPack, CORE_VALIDATORS};
 use serde::Serialize;
 
 use crate::cli::PacksArgs;
+
+const ACTIVE_LEVELS: [RigorLevel; 4] = [
+    RigorLevel::L1,
+    RigorLevel::L2,
+    RigorLevel::L3,
+    RigorLevel::L4,
+];
 
 #[derive(Debug, Serialize)]
 struct PackRow {
@@ -15,68 +22,61 @@ struct PackRow {
     description: String,
 }
 
-const CORE_VALIDATORS: &[(&str, &str)] = &[
-    (
-        "schema",
-        "JSON Schema Draft 2020-12 & strict JSON validation ([validators.schema])",
-    ),
-    (
-        "ast",
-        "Tree-sitter syntax validation for configured languages ([validators.ast])",
-    ),
-    (
-        "sql",
-        "sqlparser AST validation & destructive statement guard ([validators.ast])",
-    ),
-    (
-        "rhai",
-        "Sandboxed Rhai business-rule invariant evaluator ([validators.rhai])",
-    ),
-    (
-        "command",
-        "Sandboxed external build/test runner with timeout ([validators.command])",
-    ),
-    (
-        "arch_ast",
-        "Custom Tree-sitter S-expression deny_patterns ([validators.arch_ast])",
-    ),
-];
-
 /// Executes `rigor packs`, displaying core validators, built-in packs, and custom Wasm plugins
 /// along with which strictness levels (`L1`–`L4`) enable them in the active `rigor.toml`.
 pub fn execute(args: &PacksArgs, config_path: Option<&Path>) -> Result<()> {
     let cfg = RigorConfig::load(config_path)?;
+    let sql_via_ast = cfg
+        .validators
+        .ast
+        .languages
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("sql"));
     let mut rows: Vec<PackRow> = Vec::new();
 
     for (id, desc) in CORE_VALIDATORS {
         rows.push(PackRow {
             id: (*id).to_string(),
             kind: "core",
-            active_levels: active_levels_for(&cfg, id),
+            active_levels: active_levels_matching(&cfg, |validators| {
+                validators.iter().any(|v| v == id)
+                    || (*id == "sql" && sql_via_ast && validators.iter().any(|v| v == "ast"))
+            }),
             description: (*desc).to_string(),
         });
     }
 
     for pack in BuiltinPack::all() {
-        let id = pack.id();
         rows.push(PackRow {
-            id: id.to_string(),
+            id: pack.id().to_string(),
             kind: "builtin-pack",
-            active_levels: active_levels_for(&cfg, id),
+            active_levels: active_levels_matching(&cfg, |validators| {
+                validators
+                    .iter()
+                    .any(|v| BuiltinPack::from_name(v) == Some(*pack))
+            }),
             description: pack.description().to_string(),
         });
     }
 
     for (name, custom) in &cfg.validators.custom {
-        let desc = match &custom.wasm {
-            Some(p) => format!("Custom Wasm validator (`{}`)", p.display()),
-            None => "Custom validator entry in rigor.toml".to_string(),
+        let (kind, active_levels, description) = match &custom.wasm {
+            Some(p) => (
+                "custom-wasm",
+                active_levels_matching(&cfg, |validators| validators.iter().any(|v| v == name)),
+                format!("Custom Wasm validator (`{}`)", p.display()),
+            ),
+            None => (
+                "custom",
+                Vec::new(),
+                "Custom validator entry in rigor.toml (no wasm path configured)".to_string(),
+            ),
         };
         rows.push(PackRow {
             id: name.clone(),
-            kind: "custom-wasm",
-            active_levels: active_levels_for(&cfg, name),
-            description: desc,
+            kind,
+            active_levels,
+            description,
         });
     }
 
@@ -111,16 +111,15 @@ pub fn execute(args: &PacksArgs, config_path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn active_levels_for(cfg: &RigorConfig, id: &str) -> Vec<&'static str> {
+fn active_levels_matching(
+    cfg: &RigorConfig,
+    predicate: impl Fn(&[String]) -> bool,
+) -> Vec<&'static str> {
     let mut levels = Vec::new();
-    for (label, policy) in [
-        ("L1", &cfg.levels.l1),
-        ("L2", &cfg.levels.l2),
-        ("L3", &cfg.levels.l3),
-        ("L4", &cfg.levels.l4),
-    ] {
-        if policy.validators.iter().any(|v| v.eq_ignore_ascii_case(id)) {
-            levels.push(label);
+    for level in ACTIVE_LEVELS {
+        let policy = cfg.levels.policy_for(level);
+        if predicate(&policy.validators) {
+            levels.push(level.as_str());
         }
     }
     levels

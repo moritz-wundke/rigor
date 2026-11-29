@@ -41,6 +41,35 @@ pub use unity_separation::UnitySeparationGate;
 #[cfg(feature = "wasm-plugins")]
 pub use wasm::{extract_custom_section_host, WasmValidator};
 
+/// Canonical metadata `(id, description)` for every core validator registered by
+/// [`ValidatorRegistry::from_config_with_base`], in deterministic display order.
+pub const CORE_VALIDATORS: &[(&str, &str)] = &[
+    (
+        "schema",
+        "JSON Schema Draft 2020-12 & strict JSON validation ([validators.schema])",
+    ),
+    (
+        "ast",
+        "Tree-sitter syntax validation for configured languages ([validators.ast])",
+    ),
+    (
+        "sql",
+        "sqlparser AST validation & destructive statement guard ([validators.ast])",
+    ),
+    (
+        "rhai",
+        "Sandboxed Rhai business-rule invariant evaluator ([validators.rhai])",
+    ),
+    (
+        "command",
+        "Sandboxed external build/test runner with timeout ([validators.command])",
+    ),
+    (
+        "arch_ast",
+        "Custom Tree-sitter S-expression deny_patterns ([validators.arch_ast])",
+    ),
+];
+
 /// Errors raised while constructing validators from `RigorConfig`.
 #[derive(Debug, Error)]
 pub enum ValidatorInitError {
@@ -331,5 +360,28 @@ mod tests {
             .await
             .unwrap_err();
         assert!(issues.iter().all(|i| i.validator == "ast"));
+    }
+
+    #[test]
+    fn core_validators_and_builtin_packs_metadata_stay_in_sync() {
+        let registry = ValidatorRegistry::from_config(&RigorConfig::default()).unwrap();
+        assert_eq!(CORE_VALIDATORS.len(), registry.validators.len());
+        for (id, desc) in CORE_VALIDATORS {
+            assert!(
+                registry.validators.contains_key(*id),
+                "CORE_VALIDATORS entry `{id}` missing from ValidatorRegistry"
+            );
+            assert!(!desc.trim().is_empty());
+        }
+
+        for pack in BuiltinPack::all() {
+            assert_eq!(
+                BuiltinPack::from_name(pack.id()),
+                Some(*pack),
+                "BuiltinPack `{}` failed id() -> from_name() round-trip",
+                pack.id()
+            );
+            assert!(!pack.description().trim().is_empty());
+        }
     }
 }

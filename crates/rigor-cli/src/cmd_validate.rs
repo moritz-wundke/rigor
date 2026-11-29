@@ -24,15 +24,23 @@ const SKIPPED_DIRS: &[&str] = &[
     "Library",
     "Temp",
     "Obj",
+    "obj",
     "__pycache__",
     ".venv",
 ];
 
-const SUPPORTED_EXTENSIONS: &[&str] = &["rs", "py", "ts", "tsx", "cs", "sql", "json", "asmdef"];
+const SUPPORTED_EXTENSIONS: &[&str] = &[
+    "rs", "py", "ts", "tsx", "cs", "sql", "json", "jsonc", "asmdef",
+];
 
 struct TargetPayload {
     file_path: Option<PathBuf>,
     candidate: String,
+}
+
+struct LoadedTargets {
+    payloads: Vec<TargetPayload>,
+    expanded_dir: bool,
 }
 
 /// Executes `rigor validate` / `rigor check` across files, directories, or stdin
@@ -42,9 +50,25 @@ pub async fn execute(
     config_path: Option<&Path>,
     level_override: Option<RigorLevel>,
 ) -> Result<ExitCode> {
-    let (payloads, expanded_dir) = load_payloads(args)?;
     let cfg = RigorConfig::load(config_path)?;
     let mut policy = resolve_effective_policy(&cfg, level_override, None);
+
+    if policy.level == RigorLevel::Off {
+        if args.json {
+            let out = json!({
+                "passed": true,
+                "level": policy.level.as_str(),
+                "elapsed_us": 0,
+                "issues": [],
+            });
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        } else {
+            eprintln!("[RIGOR {}] ✓ Verified (0µs)", policy.level);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let targets = load_payloads(args)?;
 
     let schema_override = if let Some(schema_path) = &args.schema {
         let raw = fs::read_to_string(schema_path)
@@ -61,12 +85,13 @@ pub async fn execute(
     let registry = ValidatorRegistry::from_config_with_base(&cfg, config_base_dir(config_path))?;
 
     let started = Instant::now();
-    let multi_mode = expanded_dir || payloads.len() > 1;
+    let multi_mode = targets.expanded_dir || targets.payloads.len() > 1;
     let mut all_issues: Vec<ValidationIssue> = Vec::new();
+    let mut labeled_issues: Vec<(String, ValidationIssue)> = Vec::new();
     let mut file_reports: Vec<serde_json::Value> = Vec::new();
     let mut failed_files = 0usize;
 
-    for payload in payloads {
+    for (idx, payload) in targets.payloads.into_iter().enumerate() {
         let ctx = ValidationContext {
             candidate: payload.candidate,
             language: args.lang.clone(),
@@ -76,7 +101,7 @@ pub async fn execute(
             content_type: None,
         };
 
-        let effective_policy = scope_policy_for_target(&policy, &ctx);
+        let effective_policy = scope_policy_for_target(&policy, &ctx, idx > 0);
         let result = registry.validate_for_level(&effective_policy, &ctx).await;
 
         let label = payload
@@ -85,46 +110,44 @@ pub async fn execute(
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "<stdin>".to_string());
 
-        match result {
-            Ok(()) => {
-                if multi_mode {
-                    file_reports.push(json!({
-                        "file": label,
-                        "passed": true,
-                        "issues": [],
-                    }));
-                }
-            }
+        let (file_passed, issues) = match result {
+            Ok(()) => (true, Vec::new()),
             Err(issues) => {
                 failed_files += 1;
-                if multi_mode {
-                    file_reports.push(json!({
-                        "file": label,
-                        "passed": false,
-                        "issues": issues,
-                    }));
-                }
-                all_issues.extend(issues);
+                (false, issues)
             }
+        };
+
+        if multi_mode {
+            file_reports.push(json!({
+                "file": label,
+                "passed": file_passed,
+                "issues": issues,
+            }));
+        }
+        for issue in issues {
+            labeled_issues.push((label.clone(), issue.clone()));
+            all_issues.push(issue);
         }
     }
 
     let elapsed_us = started.elapsed().as_micros();
     let total_files = if multi_mode { file_reports.len() } else { 1 };
+    let passed = all_issues.is_empty();
 
-    if all_issues.is_empty() {
-        if args.json {
-            let mut out = json!({
-                "passed": true,
-                "level": policy.level.as_str(),
-                "elapsed_us": elapsed_us,
-                "issues": [],
-            });
-            if multi_mode {
-                out["files"] = json!(file_reports);
-            }
-            println!("{}", serde_json::to_string_pretty(&out)?);
-        } else if multi_mode {
+    if args.json {
+        let mut out = json!({
+            "passed": passed,
+            "level": policy.level.as_str(),
+            "elapsed_us": elapsed_us,
+            "issues": all_issues,
+        });
+        if multi_mode {
+            out["files"] = json!(file_reports);
+        }
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else if passed {
+        if multi_mode {
             eprintln!(
                 "[RIGOR {}] ✓ Verified {total_files} file(s) ({elapsed_us}µs)",
                 policy.level
@@ -132,67 +155,84 @@ pub async fn execute(
         } else {
             eprintln!("[RIGOR {}] ✓ Verified ({elapsed_us}µs)", policy.level);
         }
-        Ok(ExitCode::SUCCESS)
     } else {
-        if args.json {
-            let mut out = json!({
-                "passed": false,
-                "level": policy.level.as_str(),
-                "elapsed_us": elapsed_us,
-                "issues": all_issues,
-            });
-            if multi_mode {
-                out["files"] = json!(file_reports);
-            }
-            println!("{}", serde_json::to_string_pretty(&out)?);
+        if multi_mode {
+            eprintln!(
+                "[RIGOR {}] ✗ Failed {failed_files}/{total_files} file(s) ({} issue(s), {elapsed_us}µs):",
+                policy.level,
+                all_issues.len()
+            );
         } else {
-            if multi_mode {
-                eprintln!(
-                    "[RIGOR {}] ✗ Failed {failed_files}/{total_files} file(s) ({} issue(s), {elapsed_us}µs):",
-                    policy.level,
-                    all_issues.len()
-                );
-            } else {
-                eprintln!(
-                    "[RIGOR {}] ✗ Failed ({} issue(s), {elapsed_us}µs):",
-                    policy.level,
-                    all_issues.len()
-                );
-            }
-            for issue in &all_issues {
-                match &issue.path {
-                    Some(p) => {
-                        eprintln!("  - [{}] {p}: {}", issue.validator, issue.message);
-                    }
-                    None => {
-                        eprintln!("  - [{}]: {}", issue.validator, issue.message);
-                    }
+            eprintln!(
+                "[RIGOR {}] ✗ Failed ({} issue(s), {elapsed_us}µs):",
+                policy.level,
+                all_issues.len()
+            );
+        }
+        for (file_label, issue) in &labeled_issues {
+            match &issue.path {
+                Some(p) if multi_mode && !p.contains(file_label.as_str()) => {
+                    eprintln!(
+                        "  - [{}] {file_label} ({p}): {}",
+                        issue.validator, issue.message
+                    );
+                }
+                Some(p) => {
+                    eprintln!("  - [{}] {p}: {}", issue.validator, issue.message);
+                }
+                None if multi_mode => {
+                    eprintln!("  - [{}] {file_label}: {}", issue.validator, issue.message);
+                }
+                None => {
+                    eprintln!("  - [{}]: {}", issue.validator, issue.message);
                 }
             }
         }
+    }
+
+    if passed {
+        Ok(ExitCode::SUCCESS)
+    } else {
         let code = if args.hook_style { 2 } else { 1 };
         Ok(ExitCode::from(code))
     }
 }
 
-fn scope_policy_for_target(policy: &EffectivePolicy, ctx: &ValidationContext) -> EffectivePolicy {
+fn scope_policy_for_target(
+    policy: &EffectivePolicy,
+    ctx: &ValidationContext,
+    skip_workspace_validators: bool,
+) -> EffectivePolicy {
     let mut scoped = policy.clone();
-    let is_non_json = language_from_context(ctx).is_some_and(|lang| lang != "json");
-    if is_non_json {
-        scoped.policy.validators.retain(|name| {
+    let lang = language_from_context(ctx);
+    let is_asmdef = lang.as_deref() == Some("asmdef");
+    let is_non_json = lang
+        .as_deref()
+        .is_some_and(|l| !matches!(l, "json" | "asmdef"));
+
+    scoped.policy.validators.retain(|name| {
+        if skip_workspace_validators {
+            if name == "command" {
+                return false;
+            }
+            if name == "unity-asmdef" && !is_asmdef {
+                return false;
+            }
+        }
+        if is_non_json {
             if name == "rhai" {
                 return false;
             }
             if name == "schema" && ctx.schema_override.is_none() {
                 return false;
             }
-            true
-        });
-    }
+        }
+        true
+    });
     scoped
 }
 
-fn load_payloads(args: &ValidateArgs) -> Result<(Vec<TargetPayload>, bool)> {
+fn load_payloads(args: &ValidateArgs) -> Result<LoadedTargets> {
     let raw_targets: Vec<PathBuf> = if let Some(ref p) = args.file {
         vec![p.clone()]
     } else if !args.targets.is_empty() {
@@ -227,7 +267,10 @@ fn load_payloads(args: &ValidateArgs) -> Result<(Vec<TargetPayload>, bool)> {
                 candidate,
             });
         }
-        return Ok((payloads, expanded_dir));
+        return Ok(LoadedTargets {
+            payloads,
+            expanded_dir,
+        });
     }
 
     if args.stdin {
@@ -235,13 +278,13 @@ fn load_payloads(args: &ValidateArgs) -> Result<(Vec<TargetPayload>, bool)> {
         std::io::stdin()
             .read_to_string(&mut buf)
             .context("failed to read candidate from stdin")?;
-        return Ok((
-            vec![TargetPayload {
+        return Ok(LoadedTargets {
+            payloads: vec![TargetPayload {
                 file_path: None,
                 candidate: buf,
             }],
-            false,
-        ));
+            expanded_dir: false,
+        });
     }
 
     bail!("specify file/directory path(s), `--file <PATH>`, or `--stdin`")
@@ -252,15 +295,19 @@ fn collect_directory_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         .with_context(|| format!("failed to read directory `{}`", dir.display()))?;
     for entry in entries {
         let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let file_name = entry.file_name();
         let name = file_name.to_string_lossy();
-        if path.is_dir() {
+        if file_type.is_dir() {
             if SKIPPED_DIRS.iter().any(|skip| *skip == name) {
                 continue;
             }
             collect_directory_files(&path, out)?;
-        } else if path.is_file() && is_supported_source_file(&path) {
+        } else if file_type.is_file() && is_supported_source_file(&path) {
             out.push(path);
         }
     }

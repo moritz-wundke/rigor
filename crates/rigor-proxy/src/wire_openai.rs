@@ -5,7 +5,7 @@ use axum::http::HeaderMap;
 use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, ValidationContext};
+use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, TokenUsage, ValidationContext};
 use serde_json::{json, Value};
 
 use crate::headers::{
@@ -84,6 +84,19 @@ pub async fn handle_chat_completions(
         .get("stream")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let include_usage = raw_body
+        .pointer("/stream_options/include_usage")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let max_tokens = raw_body
+        .get("max_completion_tokens")
+        .and_then(|v| v.as_u64())
+        .or_else(|| raw_body.get("max_tokens").and_then(|v| v.as_u64()))
+        .and_then(|v| u32::try_from(v).ok());
+    let temperature = raw_body
+        .get("temperature")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32);
 
     let mut val_ctx = ValidationContext {
         file_path: meta.target_path.clone(),
@@ -97,6 +110,8 @@ pub async fn handle_chat_completions(
         policy: policy.clone(),
         credentials: meta.credentials,
         validation_ctx_template: val_ctx,
+        max_tokens,
+        temperature,
         store_error_traces: false,
     };
 
@@ -105,13 +120,16 @@ pub async fn handle_chat_completions(
         return Ok(hold_and_verify_sse(
             state,
             exec_req,
-            SseProtocol::OpenAi,
+            SseProtocol::OpenAi { include_usage },
             response_model,
         ));
     }
 
     let result = state.execute_non_streaming(exec_req).await?;
     let created = unix_timestamp_secs();
+    let prompt_tokens = result.audit.total_input_tokens;
+    let completion_tokens = result.audit.total_output_tokens;
+    let total_tokens = prompt_tokens.saturating_add(completion_tokens);
     let body = json!({
         "id": format!("chatcmpl-{}", result.audit.request_id),
         "object": "chat.completion",
@@ -126,9 +144,9 @@ pub async fn handle_chat_completions(
             "finish_reason": "stop"
         }],
         "usage": {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens
         }
     });
 
@@ -138,10 +156,16 @@ pub async fn handle_chat_completions(
 }
 
 /// Builds protocol-compliant OpenAI `chat.completion.chunk` SSE events ending with `[DONE]`.
-pub fn build_sse_events(model: &str, request_id: &str, chunks: &[String]) -> Vec<Event> {
+pub fn build_sse_events(
+    model: &str,
+    request_id: &str,
+    chunks: &[String],
+    usage: TokenUsage,
+    include_usage: bool,
+) -> Vec<Event> {
     let created = unix_timestamp_secs();
     let id = format!("chatcmpl-{request_id}");
-    let mut events = Vec::with_capacity(chunks.len() + 3);
+    let mut events = Vec::with_capacity(chunks.len() + 4);
 
     for (idx, chunk) in chunks.iter().enumerate() {
         let delta = if idx == 0 {
@@ -149,6 +173,39 @@ pub fn build_sse_events(model: &str, request_id: &str, chunks: &[String]) -> Vec
         } else {
             json!({ "content": chunk })
         };
+        let mut payload = json!({
+            "id": id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [{
+                "index": 0,
+                "delta": delta,
+                "finish_reason": null
+            }]
+        });
+        if include_usage {
+            payload["usage"] = Value::Null;
+        }
+        events.push(Event::default().data(payload.to_string()));
+    }
+
+    let mut finish_payload = json!({
+        "id": id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{
+            "index": 0,
+            "delta": {},
+            "finish_reason": "stop"
+        }]
+    });
+    if include_usage {
+        finish_payload["usage"] = Value::Null;
+    }
+    events.push(Event::default().data(finish_payload.to_string()));
+    if include_usage {
         events.push(
             Event::default().data(
                 json!({
@@ -156,33 +213,17 @@ pub fn build_sse_events(model: &str, request_id: &str, chunks: &[String]) -> Vec
                     "object": "chat.completion.chunk",
                     "created": created,
                     "model": model,
-                    "choices": [{
-                        "index": 0,
-                        "delta": delta,
-                        "finish_reason": null
-                    }]
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": usage.input_tokens,
+                        "completion_tokens": usage.output_tokens,
+                        "total_tokens": usage.total_tokens
+                    }
                 })
                 .to_string(),
             ),
         );
     }
-
-    events.push(
-        Event::default().data(
-            json!({
-                "id": id,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": model,
-                "choices": [{
-                    "index": 0,
-                    "delta": {},
-                    "finish_reason": "stop"
-                }]
-            })
-            .to_string(),
-        ),
-    );
     events.push(Event::default().data("[DONE]"));
     events
 }

@@ -20,6 +20,7 @@ struct MockLlm {
     responses: Mutex<VecDeque<String>>,
     seen_prompts: Mutex<Vec<String>>,
     seen_creds: Mutex<Vec<CredentialMap>>,
+    seen_params: Mutex<Vec<(Option<u32>, Option<f32>)>>,
 }
 
 impl MockLlm {
@@ -28,6 +29,7 @@ impl MockLlm {
             responses: Mutex::new(responses.into_iter().map(str::to_string).collect()),
             seen_prompts: Mutex::new(Vec::new()),
             seen_creds: Mutex::new(Vec::new()),
+            seen_params: Mutex::new(Vec::new()),
         }
     }
 }
@@ -39,6 +41,10 @@ impl LlmProvider for MockLlm {
             self.seen_prompts.lock().unwrap().push(last.content.clone());
         }
         self.seen_creds.lock().unwrap().push(req.credentials);
+        self.seen_params
+            .lock()
+            .unwrap()
+            .push((req.max_tokens, req.temperature));
         let content = self
             .responses
             .lock()
@@ -48,7 +54,11 @@ impl LlmProvider for MockLlm {
         Ok(GenerateResponse {
             content,
             model_used: req.model,
-            usage: None,
+            usage: Some(rigor_core::TokenUsage {
+                input_tokens: 42,
+                output_tokens: 18,
+                total_tokens: 60,
+            }),
         })
     }
 
@@ -113,9 +123,71 @@ async fn anthropic_non_streaming_strips_directive_and_self_heals() {
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["type"], "message");
     assert_eq!(body["content"][0]["text"], r#"{"ok": true}"#);
+    // 2 attempts x (42 input, 18 output) = (84, 36)
+    assert_eq!(body["usage"]["input_tokens"], 84);
+    assert_eq!(body["usage"]["output_tokens"], 36);
 
     let prompts = llm.seen_prompts.lock().unwrap();
     assert_eq!(prompts[0], "Return ok JSON");
+    let params = llm.seen_params.lock().unwrap();
+    assert_eq!(params[0].0, Some(128));
+}
+
+#[tokio::test]
+async fn proxy_forwards_usage_and_max_tokens_and_temperature_on_openai_json_and_sse() {
+    let llm = Arc::new(MockLlm::new(vec![r#"{"ok": true}"#, r#"{"ok": true}"#]));
+    let schema = json!({
+        "type": "object",
+        "required": ["ok"],
+        "properties": { "ok": { "type": "boolean" } }
+    });
+    let (addr, _) = spawn_proxy(llm.clone(), RigorConfig::default(), Some(schema)).await;
+    let client = reqwest::Client::new();
+
+    // Non-streaming OpenAI response carries real usage + forwards max_tokens & temperature
+    let resp = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("x-rigor-level", "L1")
+        .json(&json!({
+            "model": "openai/gpt-4o",
+            "max_completion_tokens": null,
+            "max_tokens": 256,
+            "temperature": 0.4,
+            "messages": [{ "role": "user", "content": "Hello" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["usage"]["prompt_tokens"], 42);
+    assert_eq!(body["usage"]["completion_tokens"], 18);
+    assert_eq!(body["usage"]["total_tokens"], 60);
+
+    // Streaming OpenAI with stream_options.include_usage=true emits `"usage": null` on earlier chunks
+    // and real token usage on the final chunk
+    let sse_resp = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .header("x-rigor-level", "L1")
+        .json(&json!({
+            "model": "openai/gpt-4o",
+            "stream": true,
+            "stream_options": { "include_usage": true },
+            "max_completion_tokens": 512,
+            "messages": [{ "role": "user", "content": "Hello" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), 200);
+    let sse_text = sse_resp.text().await.unwrap();
+    assert!(sse_text.contains("\"usage\":null"), "sse: {sse_text}");
+    assert!(sse_text.contains("\"total_tokens\":60"), "sse: {sse_text}");
+
+    let params = llm.seen_params.lock().unwrap();
+    assert_eq!(params[0].0, Some(256));
+    assert!((params[0].1.unwrap() - 0.4).abs() < 1e-4);
+    assert_eq!(params[1].0, Some(512));
 }
 
 #[tokio::test]

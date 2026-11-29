@@ -3,7 +3,7 @@ use axum::http::HeaderMap;
 use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, ValidationContext};
+use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, TokenUsage, ValidationContext};
 use serde_json::{json, Value};
 
 use crate::headers::{
@@ -71,6 +71,14 @@ pub async fn handle_messages(
         .get("stream")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let max_tokens = raw_body
+        .get("max_tokens")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok());
+    let temperature = raw_body
+        .get("temperature")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32);
 
     let mut val_ctx = ValidationContext {
         file_path: meta.target_path.clone(),
@@ -84,6 +92,8 @@ pub async fn handle_messages(
         policy: policy.clone(),
         credentials: meta.credentials,
         validation_ctx_template: val_ctx,
+        max_tokens,
+        temperature,
         store_error_traces: false,
     };
 
@@ -107,8 +117,8 @@ pub async fn handle_messages(
         "stop_reason": "end_turn",
         "stop_sequence": null,
         "usage": {
-            "input_tokens": 0,
-            "output_tokens": 0
+            "input_tokens": result.audit.total_input_tokens,
+            "output_tokens": result.audit.total_output_tokens
         }
     });
 
@@ -118,7 +128,12 @@ pub async fn handle_messages(
 }
 
 /// Builds protocol-compliant Anthropic SSE events for verified text chunks.
-pub fn build_sse_events(model: &str, request_id: &str, chunks: &[String]) -> Vec<Event> {
+pub fn build_sse_events(
+    model: &str,
+    request_id: &str,
+    chunks: &[String],
+    usage: TokenUsage,
+) -> Vec<Event> {
     let mut events = Vec::with_capacity(chunks.len() + 5);
 
     events.push(
@@ -133,7 +148,7 @@ pub fn build_sse_events(model: &str, request_id: &str, chunks: &[String]) -> Vec
                     "content": [],
                     "stop_reason": null,
                     "stop_sequence": null,
-                    "usage": { "input_tokens": 0, "output_tokens": 0 }
+                    "usage": { "input_tokens": usage.input_tokens, "output_tokens": 0 }
                 }
             })
             .to_string(),
@@ -175,7 +190,7 @@ pub fn build_sse_events(model: &str, request_id: &str, chunks: &[String]) -> Vec
             json!({
                 "type": "message_delta",
                 "delta": { "stop_reason": "end_turn", "stop_sequence": null },
-                "usage": { "output_tokens": 0 }
+                "usage": { "output_tokens": usage.output_tokens }
             })
             .to_string(),
         ),

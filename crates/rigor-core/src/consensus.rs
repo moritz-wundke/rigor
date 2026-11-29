@@ -65,6 +65,8 @@ pub(crate) async fn run_l4_consensus(
         let policy = req.policy.clone();
         let messages = initial_messages.to_vec();
         let credentials = req.credentials.clone();
+        let req_temperature = req.effective_temperature();
+        let req_max_tokens = req.max_tokens;
         let mut ctx = req.validation_ctx_template.clone();
         if ctx.schema_override.is_none() {
             ctx.schema_override = policy.schema.clone();
@@ -75,8 +77,8 @@ pub(crate) async fn run_l4_consensus(
                 .generate(GenerateRequest {
                     model: policy.models.generator.clone(),
                     messages,
-                    temperature: policy.policy.temperature,
-                    max_tokens: None,
+                    temperature: req_temperature,
+                    max_tokens: req_max_tokens,
                     schema: policy.schema.clone(),
                     credentials,
                 })
@@ -181,7 +183,11 @@ pub(crate) async fn run_l4_consensus(
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(&req.policy.models.decision);
-            let picked_idx = invoke_judge(llm, req, judge_model, &valid).await?;
+            let (picked_idx, judge_usage) = invoke_judge(llm, req, judge_model, &valid).await?;
+            if let Some(u) = judge_usage {
+                total_input_tokens = total_input_tokens.saturating_add(u.input_tokens);
+                total_output_tokens = total_output_tokens.saturating_add(u.output_tokens);
+            }
             if !models_used.contains(&judge_model.to_string()) {
                 models_used.push(judge_model.to_string());
             }
@@ -241,7 +247,7 @@ async fn invoke_judge(
     req: &ExecutionRequest,
     judge_model: &str,
     valid: &[&SampleResult],
-) -> Result<usize, EngineError> {
+) -> Result<(usize, Option<TokenUsage>), EngineError> {
     let original_prompt = extract_original_prompt(&req.messages);
     let mut candidates_section = String::new();
     for (idx, sample) in valid.iter().enumerate() {
@@ -275,24 +281,25 @@ async fn invoke_judge(
         .await?;
 
     let trimmed = strip_json_fence(&resp.content);
-    match serde_json::from_str::<ConsensusPick>(trimmed) {
-        Ok(pick) if pick.selected_index < valid.len() => Ok(pick.selected_index),
+    let picked = match serde_json::from_str::<ConsensusPick>(trimmed) {
+        Ok(pick) if pick.selected_index < valid.len() => pick.selected_index,
         Ok(pick) => {
             tracing::warn!(
                 selected_index = pick.selected_index,
                 valid_count = valid.len(),
                 "judge returned out-of-range index; defaulting to candidate 0"
             );
-            Ok(0)
+            0
         }
         Err(err) => {
             tracing::warn!(
                 error = %err,
                 "judge returned malformed JSON; defaulting to candidate 0"
             );
-            Ok(0)
+            0
         }
-    }
+    };
+    Ok((picked, resp.usage))
 }
 
 /// Canonicalizes JSON values (sorted object keys, normalized whitespace) or trims plain text.

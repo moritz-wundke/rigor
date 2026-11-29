@@ -4,7 +4,7 @@ use std::time::Duration;
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::stream::Stream;
-use rigor_core::{EngineError, ExecutionRequest, ExecutionResult};
+use rigor_core::{EngineError, ExecutionRequest, ExecutionResult, TokenUsage};
 use tokio::sync::mpsc;
 
 use crate::headers::{attach_streaming_headers, ProxyHttpError};
@@ -19,7 +19,7 @@ const CHUNK_CHAR_SIZE: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SseProtocol {
     Anthropic,
-    OpenAi,
+    OpenAi { include_usage: bool },
 }
 
 /// Spawns `ExecutionEngine::run` in the background while emitting `: rigor-validating`
@@ -105,11 +105,25 @@ async fn replay_verified_events(
     res: &ExecutionResult,
 ) {
     let chunks = chunk_utf8(&res.output, CHUNK_CHAR_SIZE);
+    let usage = TokenUsage {
+        input_tokens: res.audit.total_input_tokens,
+        output_tokens: res.audit.total_output_tokens,
+        total_tokens: res
+            .audit
+            .total_input_tokens
+            .saturating_add(res.audit.total_output_tokens),
+    };
     let events = match protocol {
         SseProtocol::Anthropic => {
-            wire_anthropic::build_sse_events(model, &res.audit.request_id, &chunks)
+            wire_anthropic::build_sse_events(model, &res.audit.request_id, &chunks, usage)
         }
-        SseProtocol::OpenAi => wire_openai::build_sse_events(model, &res.audit.request_id, &chunks),
+        SseProtocol::OpenAi { include_usage } => wire_openai::build_sse_events(
+            model,
+            &res.audit.request_id,
+            &chunks,
+            usage,
+            include_usage,
+        ),
     };
     for evt in events {
         if tx.send(Ok(evt)).await.is_err() {
@@ -139,7 +153,7 @@ async fn emit_error_events(
                     .data(payload.to_string())))
                 .await;
         }
-        SseProtocol::OpenAi => {
+        SseProtocol::OpenAi { .. } => {
             let _ = tx
                 .send(Ok(Event::default().data(payload.to_string())))
                 .await;

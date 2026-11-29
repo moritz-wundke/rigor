@@ -136,6 +136,8 @@ async fn engine_escalation_captures_verified_dpo_repair_pair_and_adaptive_hints(
                 file_path: Some(PathBuf::from("src/api/invoice.json")),
                 ..Default::default()
             },
+            max_tokens: None,
+            temperature: None,
             store_error_traces: false,
         })
         .await
@@ -194,6 +196,8 @@ async fn engine_escalation_captures_verified_dpo_repair_pair_and_adaptive_hints(
                 file_path: Some(PathBuf::from("src/api/order.json")),
                 ..Default::default()
             },
+            max_tokens: None,
+            temperature: None,
             store_error_traces: false,
         })
         .await

@@ -319,6 +319,8 @@ async fn execute_single_task(
         policy: policy.clone(),
         credentials: CredentialMap::new(),
         validation_ctx_template: val_ctx.clone(),
+        max_tokens: None,
+        temperature: None,
         store_error_traces: false,
     };
 

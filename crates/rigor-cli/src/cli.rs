@@ -90,6 +90,9 @@ pub enum Commands {
     /// Non-destructively install Rigor skills, rules, hooks, and MCP configs
     Install(InstallArgs),
 
+    /// Non-destructively remove Rigor skills, rules, hooks, and MCP configs
+    Uninstall(InstallArgs),
+
     /// Display rule failure telemetry, adaptive hint status, and captured repair pairs
     Stats(StatsArgs),
 

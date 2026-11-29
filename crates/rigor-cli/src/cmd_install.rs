@@ -473,3 +473,275 @@ fn merge_agents_markdown(existing: &str, snippet: &str) -> String {
 
     format!("{}\n\n{trimmed_snippet}\n", existing.trim_end())
 }
+
+/// Executes `rigor uninstall` using the current working directory (and `$HOME` with `--global`).
+pub fn execute_uninstall(args: &InstallArgs) -> Result<()> {
+    let cwd = std::env::current_dir().context("failed to determine current directory")?;
+    let home = if args.global {
+        Some(resolve_home_dir()?)
+    } else {
+        None
+    };
+    run_uninstall(&cwd, home.as_deref(), args)
+}
+
+enum UninstallAction {
+    DeleteFile(PathBuf),
+    WriteFile(PathBuf, String),
+    Unchanged,
+}
+
+/// Non-destructively removes Rigor hooks, rules, skills, `AGENTS.md` block, and MCP entries.
+pub fn run_uninstall(
+    project_root: &Path,
+    global_home: Option<&Path>,
+    args: &InstallArgs,
+) -> Result<()> {
+    let base_dir = global_home.unwrap_or(project_root);
+    let any_explicit = args.claude || args.codex || args.cursor || args.gemini || args.mcp;
+    let targets = if any_explicit {
+        InstallTargets {
+            claude: args.claude,
+            codex: args.codex,
+            cursor: args.cursor,
+            gemini: args.gemini,
+            mcp: args.mcp,
+        }
+    } else {
+        InstallTargets {
+            claude: true,
+            codex: true,
+            cursor: true,
+            gemini: true,
+            mcp: true,
+        }
+    };
+
+    let mut actions: Vec<UninstallAction> = Vec::new();
+
+    if targets.claude {
+        actions.push(plan_delete_if_exists(
+            base_dir.join(".claude/skills/rigor/SKILL.md"),
+        ));
+        actions.push(plan_strip_rigor_hooks(
+            base_dir.join(".claude/settings.json"),
+        )?);
+    }
+
+    if targets.codex {
+        actions.push(plan_strip_rigor_hooks(base_dir.join(".codex/hooks.json"))?);
+        let agents_md_path = if global_home.is_some() {
+            base_dir.join(".codex/AGENTS.md")
+        } else {
+            project_root.join("AGENTS.md")
+        };
+        actions.push(plan_strip_agents_markdown(agents_md_path)?);
+    }
+
+    if targets.cursor {
+        actions.push(plan_delete_if_exists(
+            base_dir.join(".cursor/rules/rigor.mdc"),
+        ));
+        actions.push(plan_strip_rigor_hooks(base_dir.join(".cursor/hooks.json"))?);
+    }
+
+    if targets.gemini {
+        actions.push(plan_delete_if_exists(
+            base_dir.join(".gemini/skills/rigor/SKILL.md"),
+        ));
+        actions.push(plan_strip_rigor_hooks(
+            base_dir.join(".gemini/settings.json"),
+        )?);
+    }
+
+    if targets.mcp {
+        actions.push(plan_strip_mcp_entry(
+            base_dir.join(".mcp.json"),
+            "mcpServers",
+        )?);
+        actions.push(plan_strip_mcp_entry(
+            base_dir.join(".cursor/mcp.json"),
+            "mcpServers",
+        )?);
+        if global_home.is_none() {
+            actions.push(plan_strip_mcp_entry(
+                project_root.join(".vscode/mcp.json"),
+                "servers",
+            )?);
+        }
+    }
+
+    let prefix = if args.dry_run {
+        "[DRY-RUN] "
+    } else {
+        "[RIGOR] "
+    };
+    for action in actions {
+        match action {
+            UninstallAction::DeleteFile(path) => {
+                if !args.dry_run && path.exists() {
+                    fs::remove_file(&path)
+                        .with_context(|| format!("failed to remove `{}`", path.display()))?;
+                    if let Some(parent) = path.parent() {
+                        if parent.file_name().and_then(|n| n.to_str()) == Some("rigor") {
+                            let _ = fs::remove_dir(parent);
+                        }
+                    }
+                }
+                eprintln!("{prefix}{} (removed)", path.display());
+            }
+            UninstallAction::WriteFile(path, content) => {
+                if !args.dry_run {
+                    fs::write(&path, &content)
+                        .with_context(|| format!("failed to write `{}`", path.display()))?;
+                }
+                eprintln!("{prefix}{} (cleaned)", path.display());
+            }
+            UninstallAction::Unchanged => {}
+        }
+    }
+
+    Ok(())
+}
+
+fn plan_delete_if_exists(path: PathBuf) -> UninstallAction {
+    if path.is_file() {
+        UninstallAction::DeleteFile(path)
+    } else {
+        UninstallAction::Unchanged
+    }
+}
+
+fn plan_strip_rigor_hooks(path: PathBuf) -> Result<UninstallAction> {
+    if !path.is_file() {
+        return Ok(UninstallAction::Unchanged);
+    }
+    let mut root = read_json_object(&path)?;
+    let mut changed = false;
+
+    if let Some(Value::Object(hooks)) = root.get_mut("hooks") {
+        let mut empty_keys = Vec::new();
+        for (event_key, val) in hooks.iter_mut() {
+            if let Some(arr) = val.as_array_mut() {
+                if strip_rigor_hooks_from_array(arr) {
+                    changed = true;
+                }
+                if arr.is_empty() {
+                    empty_keys.push(event_key.clone());
+                }
+            }
+        }
+        for k in empty_keys {
+            hooks.remove(&k);
+        }
+        if hooks.is_empty() {
+            root.remove("hooks");
+        }
+    }
+
+    if !changed {
+        return Ok(UninstallAction::Unchanged);
+    }
+    let only_cursor_version = root.len() == 1
+        && root.contains_key("version")
+        && path.file_name().and_then(|n| n.to_str()) == Some("hooks.json");
+    if root.is_empty() || only_cursor_version {
+        return Ok(UninstallAction::DeleteFile(path));
+    }
+    Ok(UninstallAction::WriteFile(path, render_json_object(root)?))
+}
+
+/// Removes only Rigor hook commands from an event array, preserving unrelated user hooks
+/// even when they share a matcher group's nested `hooks` array.
+fn strip_rigor_hooks_from_array(arr: &mut Vec<Value>) -> bool {
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(arr.len());
+
+    for mut item in arr.drain(..) {
+        if item
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|c| c.contains("rigor hook"))
+        {
+            changed = true;
+            continue;
+        }
+        if let Some(sub_hooks) = item.get_mut("hooks").and_then(Value::as_array_mut) {
+            let before = sub_hooks.len();
+            sub_hooks.retain(|h| {
+                !h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c.contains("rigor hook"))
+            });
+            if sub_hooks.len() != before {
+                changed = true;
+            }
+            if sub_hooks.is_empty() {
+                continue;
+            }
+        }
+        kept.push(item);
+    }
+
+    *arr = kept;
+    changed
+}
+
+fn plan_strip_mcp_entry(path: PathBuf, servers_key: &str) -> Result<UninstallAction> {
+    if !path.is_file() {
+        return Ok(UninstallAction::Unchanged);
+    }
+    let mut root = read_json_object(&path)?;
+    let mut removed = false;
+    let mut empty_servers = false;
+    if let Some(servers) = root.get_mut(servers_key).and_then(Value::as_object_mut) {
+        removed = servers.remove("rigor").is_some();
+        empty_servers = servers.is_empty();
+    }
+    if !removed {
+        return Ok(UninstallAction::Unchanged);
+    }
+    if empty_servers {
+        root.remove(servers_key);
+    }
+    if root.is_empty() {
+        return Ok(UninstallAction::DeleteFile(path));
+    }
+    Ok(UninstallAction::WriteFile(path, render_json_object(root)?))
+}
+
+fn render_json_object(root: Map<String, Value>) -> Result<String> {
+    let mut rendered = serde_json::to_string_pretty(&Value::Object(root))?;
+    rendered.push('\n');
+    Ok(rendered)
+}
+
+fn plan_strip_agents_markdown(path: PathBuf) -> Result<UninstallAction> {
+    if !path.is_file() {
+        return Ok(UninstallAction::Unchanged);
+    }
+    let existing = fs::read_to_string(&path)
+        .with_context(|| format!("failed to read `{}`", path.display()))?;
+    let Some(start_idx) = existing.find(RIGOR_START_MARKER) else {
+        return Ok(UninstallAction::Unchanged);
+    };
+    let Some(rel_end) = existing[start_idx..].find(RIGOR_END_MARKER) else {
+        return Ok(UninstallAction::Unchanged);
+    };
+    let end_idx = start_idx + rel_end + RIGOR_END_MARKER.len();
+    let before = existing[..start_idx].trim_end();
+    let after = existing[end_idx..].trim();
+
+    let next = match (before.is_empty(), after.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!("{before}\n"),
+        (true, false) => format!("{after}\n"),
+        (false, false) => format!("{before}\n\n{after}\n"),
+    };
+
+    if next.is_empty() {
+        Ok(UninstallAction::DeleteFile(path))
+    } else {
+        Ok(UninstallAction::WriteFile(path, next))
+    }
+}

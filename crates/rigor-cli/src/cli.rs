@@ -98,6 +98,9 @@ pub enum Commands {
 
     /// Mine recurring repair traces from telemetry and emit a distilled Wasm rule pack
     Distill(DistillArgs),
+
+    /// Execute and inspect multi-stage deterministic choreography (`[[stages]]`)
+    Stage(StageArgs),
 }
 
 #[derive(Debug, Args)]
@@ -259,4 +262,53 @@ pub struct DistillArgs {
     /// Optional compiled rule-vm-guest.wasm template path
     #[arg(long)]
     pub base_wasm: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct StageArgs {
+    #[command(subcommand)]
+    pub action: StageCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StageCommands {
+    /// Display status of all declared [[stages]] and verified prerequisites
+    Status(StageStatusArgs),
+    /// Run a declared choreography stage against a file or stdin artifact
+    Run(StageRunArgs),
+    /// Clear persisted stage verification state (.rigor/stages.json)
+    Reset,
+}
+
+#[derive(Debug, Args)]
+pub struct StageStatusArgs {
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StageRunArgs {
+    /// Stage name declared under [[stages]] in rigor.toml
+    pub stage: String,
+
+    /// Artifact file path to verify for this stage
+    #[arg(long, conflicts_with = "stdin")]
+    pub file: Option<PathBuf>,
+
+    /// Read stage artifact content from stdin
+    #[arg(long)]
+    pub stdin: bool,
+
+    /// Optional logical artifact identifier
+    #[arg(long)]
+    pub id: Option<String>,
+
+    /// Optional language hint (rust | python | typescript | sql | json | c_sharp)
+    #[arg(long)]
+    pub lang: Option<String>,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
 }

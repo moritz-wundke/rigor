@@ -1,25 +1,25 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, ValidationContext};
+use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, TokenUsage, ValidationContext};
 use serde_json::{json, Value};
 
 use crate::headers::{
-    attach_rigor_headers, has_tool_payload, header_str, parse_request_meta,
-    proxy_passthrough_with_mode, strip_directive_and_resolve_policy, ProxyHttpError,
+    attach_rigor_headers, has_tool_payload, header_str, parse_request_meta, proxy_passthrough,
+    strip_directive_and_resolve_policy, strip_directive_in_raw_body, unix_timestamp_secs,
+    ProxyHttpError, MODE_TOOL_PASSTHROUGH,
 };
 use crate::sse::{hold_and_verify_sse, SseProtocol};
 use crate::state::ProxyState;
+use crate::wire_openai::resolve_openai_target_model;
 
 /// Handles `POST /v1/responses` (OpenAI Responses API compatible).
 pub async fn handle_responses(
     State(state): State<ProxyState>,
     headers: HeaderMap,
-    Json(raw_body): Json<Value>,
+    Json(mut raw_body): Json<Value>,
 ) -> Result<Response, ProxyHttpError> {
     let meta = parse_request_meta(&headers, Some("openai"), state.workspace_root.as_deref())?;
     let mut messages = parse_responses_input(&raw_body)?;
@@ -34,12 +34,11 @@ pub async fn handle_responses(
     let has_bearer = header_str(&headers, "authorization").is_some()
         || header_str(&headers, "x-provider-key-openai").is_some();
 
-    let target_model = match requested_model.as_deref() {
-        Some(m) if m.contains('/') => m.to_string(),
-        Some(m) if has_bearer => format!("openai/{m}"),
-        Some(m) => m.to_string(),
-        None => state.config.models.generator.clone(),
-    };
+    let target_model = resolve_openai_target_model(
+        requested_model.as_deref(),
+        has_bearer,
+        &state.config.models.generator,
+    );
 
     let client_schema = extract_text_format_schema(&raw_body);
     let policy = strip_directive_and_resolve_policy(
@@ -52,6 +51,7 @@ pub async fn handle_responses(
 
     let is_tool_turn = has_tool_payload(&raw_body);
     if policy.level == RigorLevel::Off || is_tool_turn {
+        strip_directive_in_raw_body(&mut raw_body, &messages);
         let base_url = state
             .config
             .providers
@@ -60,12 +60,13 @@ pub async fn handle_responses(
             .unwrap_or("https://api.openai.com/v1")
             .trim_end_matches('/');
         let upstream_url = format!("{base_url}/responses");
-        let mode = is_tool_turn.then_some("tool-passthrough");
-        return proxy_passthrough_with_mode(
+        let mode = is_tool_turn.then_some(MODE_TOOL_PASSTHROUGH);
+        return proxy_passthrough(
             &state.http_client,
             &upstream_url,
             &headers,
             &["authorization"],
+            Some(("x-provider-key-openai", "authorization", true)),
             raw_body,
             policy.level,
             mode,
@@ -149,7 +150,12 @@ pub async fn handle_responses(
 
 /// Builds OpenAI Responses API SSE events (`response.created`, `response.output_text.delta`,
 /// `response.output_text.done`, `response.completed`).
-pub fn build_sse_events(model: &str, request_id: &str, chunks: &[String]) -> Vec<Event> {
+pub fn build_sse_events(
+    model: &str,
+    request_id: &str,
+    chunks: &[String],
+    usage: TokenUsage,
+) -> Vec<Event> {
     let resp_id = format!("resp_{request_id}");
     let item_id = format!("msg_{request_id}");
     let full_text: String = chunks.iter().cloned().collect();
@@ -207,7 +213,23 @@ pub fn build_sse_events(model: &str, request_id: &str, chunks: &[String]) -> Vec
                     "object": "response",
                     "status": "completed",
                     "model": model,
-                    "output_text": full_text
+                    "output_text": full_text,
+                    "output": [{
+                        "id": item_id,
+                        "type": "message",
+                        "status": "completed",
+                        "role": "assistant",
+                        "content": [{
+                            "type": "output_text",
+                            "text": full_text,
+                            "annotations": []
+                        }]
+                    }],
+                    "usage": {
+                        "input_tokens": usage.input_tokens,
+                        "output_tokens": usage.output_tokens,
+                        "total_tokens": usage.total_tokens
+                    }
                 }
             })
             .to_string(),
@@ -292,11 +314,4 @@ fn extract_text_format_schema(body: &Value) -> Option<Value> {
         return None;
     }
     format.get("schema").cloned()
-}
-
-fn unix_timestamp_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }

@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::sse::Event;
@@ -9,12 +7,35 @@ use rigor_core::{ChatMessage, ExecutionRequest, RigorLevel, Role, TokenUsage, Va
 use serde_json::{json, Value};
 
 use crate::headers::{
-    attach_rigor_headers, has_tool_payload, header_str, parse_request_meta,
-    proxy_passthrough_with_mode, strip_directive_and_resolve_policy, strip_directive_in_raw_body,
-    ProxyHttpError,
+    attach_rigor_headers, has_tool_payload, header_str, parse_request_meta, proxy_passthrough,
+    strip_directive_and_resolve_policy, strip_directive_in_raw_body, unix_timestamp_secs,
+    ProxyHttpError, MODE_TOOL_PASSTHROUGH,
 };
 use crate::sse::{hold_and_verify_sse, SseProtocol};
 use crate::state::ProxyState;
+
+pub(crate) fn resolve_openai_target_model(
+    requested_model: Option<&str>,
+    has_bearer: bool,
+    default_generator: &str,
+) -> String {
+    match requested_model {
+        Some(m) if m.contains('/') => m.to_string(),
+        Some(m)
+            if m.starts_with("claude-")
+                || m.starts_with("gpt-")
+                || m.starts_with("o1-")
+                || m.starts_with("o3-")
+                || m.starts_with("o4-")
+                || m.starts_with("gemini-") =>
+        {
+            m.to_string()
+        }
+        Some(m) if has_bearer => format!("openai/{m}"),
+        Some(m) => m.to_string(),
+        None => default_generator.to_string(),
+    }
+}
 
 /// Handles `POST /v1/chat/completions` (OpenAI Chat Completions API compatible).
 pub async fn handle_chat_completions(
@@ -35,22 +56,11 @@ pub async fn handle_chat_completions(
     let has_bearer = header_str(&headers, "authorization").is_some()
         || header_str(&headers, "x-provider-key-openai").is_some();
 
-    let target_model = match requested_model.as_deref() {
-        Some(m) if m.contains('/') => m.to_string(),
-        Some(m)
-            if m.starts_with("claude-")
-                || m.starts_with("gpt-")
-                || m.starts_with("o1-")
-                || m.starts_with("o3-")
-                || m.starts_with("o4-")
-                || m.starts_with("gemini-") =>
-        {
-            m.to_string()
-        }
-        Some(m) if has_bearer => format!("openai/{m}"),
-        Some(m) => m.to_string(),
-        None => state.config.models.generator.clone(),
-    };
+    let target_model = resolve_openai_target_model(
+        requested_model.as_deref(),
+        has_bearer,
+        &state.config.models.generator,
+    );
 
     let client_response_schema = extract_response_format_schema(&raw_body);
     let policy = strip_directive_and_resolve_policy(
@@ -63,9 +73,7 @@ pub async fn handle_chat_completions(
 
     let is_tool_turn = has_tool_payload(&raw_body);
     if policy.level == RigorLevel::Off || is_tool_turn {
-        if !is_tool_turn {
-            strip_directive_in_raw_body(&mut raw_body, &messages);
-        }
+        strip_directive_in_raw_body(&mut raw_body, &messages);
         let base_url = state
             .config
             .providers
@@ -74,12 +82,13 @@ pub async fn handle_chat_completions(
             .unwrap_or("https://api.openai.com/v1")
             .trim_end_matches('/');
         let upstream_url = format!("{base_url}/chat/completions");
-        let mode = is_tool_turn.then_some("tool-passthrough");
-        return proxy_passthrough_with_mode(
+        let mode = is_tool_turn.then_some(MODE_TOOL_PASSTHROUGH);
+        return proxy_passthrough(
             &state.http_client,
             &upstream_url,
             &headers,
             &["authorization"],
+            Some(("x-provider-key-openai", "authorization", true)),
             raw_body,
             policy.level,
             mode,
@@ -247,7 +256,7 @@ fn parse_openai_messages(body: &Value) -> Result<Vec<ChatMessage>, ProxyHttpErro
             Some("system") | Some("developer") => Role::System,
             Some("user") => Role::User,
             Some("assistant") => Role::Assistant,
-            Some("tool") => Role::Tool,
+            Some("tool") | Some("function") => Role::Tool,
             _ => {
                 return Err(ProxyHttpError::bad_request(
                     "invalid or missing message `role`",
@@ -289,11 +298,4 @@ fn extract_response_format_schema(body: &Value) -> Option<Value> {
         return None;
     }
     rf.pointer("/json_schema/schema").cloned()
-}
-
-fn unix_timestamp_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }

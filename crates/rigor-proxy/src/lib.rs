@@ -94,7 +94,10 @@ async fn models_handler(State(state): State<ProxyState>) -> Json<Value> {
         .into_iter()
         .filter(|id| !id.trim().is_empty())
         .map(|id| {
-            let owned_by = id.split('/').next().unwrap_or("rigor");
+            let owned_by = id
+                .split_once('/')
+                .map(|(provider, _)| provider)
+                .unwrap_or("rigor");
             json!({
                 "id": id,
                 "object": "model",

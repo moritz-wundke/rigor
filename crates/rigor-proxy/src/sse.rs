@@ -127,7 +127,7 @@ async fn replay_verified_events(
             include_usage,
         ),
         SseProtocol::OpenAiResponses => {
-            wire_responses::build_sse_events(model, &res.audit.request_id, &chunks)
+            wire_responses::build_sse_events(model, &res.audit.request_id, &chunks, usage)
         }
     };
     for evt in events {

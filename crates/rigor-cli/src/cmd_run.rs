@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::{IsTerminal, Read, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use rigor_core::{
 use rigor_providers::MultiProviderRouter;
 use rigor_validators::ValidatorRegistry;
 
-use crate::cli::{config_base_dir, open_telemetry_store, RunArgs};
+use crate::cli::{config_base_dir, load_schema_file, open_telemetry_store, RunArgs};
 
 /// Executes `rigor run <PROMPT>` end-to-end through `ExecutionEngine`.
 pub async fn execute(
@@ -22,26 +22,19 @@ pub async fn execute(
     db_path: Option<&Path>,
     level_override: Option<RigorLevel>,
 ) -> Result<ExitCode> {
+    let target_path = validate_target_path(args.target_path.as_deref())?;
     let raw_prompt = load_prompt(args)?;
     let (prompt_directive, cleaned_prompt) = parse_prompt_directive(&raw_prompt);
 
     let cfg = RigorConfig::load(config_path)?;
-    let schema_override = if let Some(schema_path) = &args.schema {
-        let raw = fs::read_to_string(schema_path)
-            .with_context(|| format!("failed to read schema `{}`", schema_path.display()))?;
-        let val: serde_json::Value = serde_json::from_str(&raw)
-            .with_context(|| format!("invalid JSON in schema `{}`", schema_path.display()))?;
-        Some(val)
-    } else {
-        None
-    };
+    let schema_override = args.schema.as_deref().map(load_schema_file).transpose()?;
 
     let policy = resolve_effective_policy_with_overrides(
         &cfg,
         level_override,
         prompt_directive,
-        None,
-        schema_override.clone(),
+        args.fail_mode,
+        schema_override,
     );
 
     let cwd = std::env::current_dir().ok();
@@ -57,11 +50,11 @@ pub async fn execute(
     }
 
     let mut val_ctx = ValidationContext {
-        file_path: args.target_path.clone(),
+        file_path: target_path,
         workspace_root: cwd.clone(),
         ..Default::default()
     };
-    val_ctx.schema_override = schema_override.or_else(|| policy.schema.clone());
+    val_ctx.schema_override = policy.schema.clone();
 
     let mut messages = Vec::new();
     if let Some(sys) = args
@@ -111,15 +104,11 @@ pub async fn execute(
             Ok(ExitCode::SUCCESS)
         }
         Err(err) => {
-            if let EngineError::MaxRetriesExceeded { audit, .. }
-            | EngineError::AbortedByDecisionModel { audit, .. } = &err
+            eprintln!("[RIGOR {}] ✗ {err}", policy.level);
+            if let EngineError::MaxRetriesExceeded { audit, issues, .. }
+            | EngineError::AbortedByDecisionModel { audit, issues, .. } = &err
             {
                 persist_audit_receipt(&cfg, cwd.as_deref(), audit);
-            }
-            eprintln!("[RIGOR {}] ✗ {err}", policy.level);
-            if let EngineError::MaxRetriesExceeded { issues, .. }
-            | EngineError::AbortedByDecisionModel { issues, .. } = &err
-            {
                 for issue in issues {
                     match &issue.path {
                         Some(p) => eprintln!("  - [{}] {p}: {}", issue.validator, issue.message),
@@ -132,6 +121,28 @@ pub async fn execute(
     }
 }
 
+fn validate_target_path(raw: Option<&Path>) -> Result<Option<PathBuf>> {
+    let Some(path) = raw else {
+        return Ok(None);
+    };
+    let trimmed = path.to_string_lossy().trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let clean = PathBuf::from(&trimmed);
+    if clean.is_absolute()
+        || clean.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        bail!("--target-path must be a relative workspace path without `..` traversal");
+    }
+    Ok(Some(clean))
+}
+
 fn persist_audit_receipt(cfg: &RigorConfig, cwd: Option<&Path>, receipt: &AuditReceipt) {
     let Some(ref raw_path) = cfg.default.audit_log_path else {
         return;
@@ -142,12 +153,27 @@ fn persist_audit_receipt(cfg: &RigorConfig, cwd: Option<&Path>, receipt: &AuditR
     } else {
         raw_path.clone()
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Err(err) = fs::create_dir_all(parent) {
+            tracing::error!(path = %path.display(), error = %err, "failed to create audit log directory");
+            return;
+        }
     }
-    if let Ok(line) = serde_json::to_string(receipt) {
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = writeln!(file, "{line}");
+    let line = match serde_json::to_string(receipt) {
+        Ok(line) => line,
+        Err(err) => {
+            tracing::error!(error = %err, "failed to serialize audit receipt");
+            return;
+        }
+    };
+    match OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(mut file) => {
+            if let Err(err) = writeln!(file, "{line}") {
+                tracing::error!(path = %path.display(), error = %err, "failed to write audit receipt");
+            }
+        }
+        Err(err) => {
+            tracing::error!(path = %path.display(), error = %err, "failed to open audit log file");
         }
     }
 }
@@ -160,7 +186,7 @@ fn load_prompt(args: &RunArgs) -> Result<String> {
         return fs::read_to_string(path)
             .with_context(|| format!("failed to read prompt file `{}`", path.display()));
     }
-    if !std::io::stdin().is_terminal() {
+    if args.stdin || !std::io::stdin().is_terminal() {
         let mut buf = String::new();
         std::io::stdin()
             .read_to_string(&mut buf)
@@ -169,5 +195,5 @@ fn load_prompt(args: &RunArgs) -> Result<String> {
             return Ok(buf);
         }
     }
-    bail!("provide a prompt argument, `--prompt-file <PATH>`, or pipe a prompt on stdin")
+    bail!("provide a prompt argument, `--prompt-file <PATH>`, `--stdin`, or pipe a prompt on stdin")
 }

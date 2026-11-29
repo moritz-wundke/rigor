@@ -546,3 +546,149 @@ description = "Validate Rust implementation"
     // 3) Stage 1 passes
     assert_eq!(resps[2]["result"]["isError"], false);
 }
+
+#[test]
+fn cli_validate_recursively_walks_directories_and_skips_ignored_dirs() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("src/nested")).unwrap();
+    std::fs::create_dir_all(dir.path().join("target/debug")).unwrap();
+    std::fs::write(
+        dir.path().join("rigor.toml"),
+        "[default]\nlevel = \"L2\"\n[validators.ast]\nlanguages = [\"rust\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("src/ok.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        dir.path().join("src/nested/broken.rs"),
+        "pub fn broken( -> i32 { }\n",
+    )
+    .unwrap();
+    // Broken file inside `target/` must be ignored during recursive directory walk
+    std::fs::write(
+        dir.path().join("target/debug/ignored.rs"),
+        "pub fn ignored( { }\n",
+    )
+    .unwrap();
+
+    let bad = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", ".", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    let bad_json: Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(bad_json["passed"], false);
+    assert_eq!(bad_json["files"].as_array().unwrap().len(), 2);
+
+    // Fixing nested file makes recursive `rigor validate .` pass despite broken target/ file
+    std::fs::write(
+        dir.path().join("src/nested/broken.rs"),
+        "pub fn fixed() -> i32 { 2 }\n",
+    )
+    .unwrap();
+    let ok = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", ".", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stdout: {}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
+    let ok_json: Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(ok_json["passed"], true);
+    assert_eq!(ok_json["files"].as_array().unwrap().len(), 2);
+
+    // Lowercase `obj/` directory is also skipped
+    std::fs::create_dir_all(dir.path().join("obj/Debug")).unwrap();
+    std::fs::write(
+        dir.path().join("obj/Debug/ignored.rs"),
+        "pub fn broken_obj( { }\n",
+    )
+    .unwrap();
+    let ok_obj = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", ".", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(ok_obj.status.code(), Some(0));
+    let ok_obj_json: Value = serde_json::from_slice(&ok_obj.stdout).unwrap();
+    assert_eq!(ok_obj_json["files"].as_array().unwrap().len(), 2);
+
+    // Human-readable multi-file stderr includes the failing filename
+    std::fs::write(
+        dir.path().join("src/nested/broken.rs"),
+        "pub fn broken_again( -> i32 { }\n",
+    )
+    .unwrap();
+    let human_bad = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", "."])
+        .output()
+        .unwrap();
+    assert_eq!(human_bad.status.code(), Some(1));
+    let stderr_text = String::from_utf8_lossy(&human_bad.stderr);
+    assert!(
+        stderr_text.contains("broken.rs"),
+        "expected failing filename in stderr, got: {stderr_text}"
+    );
+}
+
+#[test]
+fn cli_validate_level_off_passes_on_empty_directory() {
+    let dir = TempDir::new().unwrap();
+    let out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", ".", "--level", "off", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["passed"], true);
+    assert_eq!(parsed["level"], "off");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_validate_skips_symlinks_and_runs_command_validator_once_per_directory() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/a.rs"), "pub fn a() -> i32 { 1 }\n").unwrap();
+    std::fs::write(dir.path().join("src/b.rs"), "pub fn b() -> i32 { 2 }\n").unwrap();
+    // Create a cyclic symlink pointing back to the root directory
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("src/loop_link")).unwrap();
+
+    let counter_file = dir.path().join("cmd_runs.log");
+    std::fs::write(
+        dir.path().join("rigor.toml"),
+        format!(
+            "[default]\nlevel = \"L2\"\n[levels.L2]\nvalidators = [\"ast\", \"command\"]\n[validators.ast]\nlanguages = [\"rust\"]\n[validators.command]\ncmd = \"sh -c 'echo run >> {}'\"\n",
+            counter_file.display()
+        ),
+    )
+    .unwrap();
+
+    let out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["validate", ".", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["passed"], true);
+    assert_eq!(parsed["files"].as_array().unwrap().len(), 2);
+
+    let runs = std::fs::read_to_string(&counter_file).unwrap();
+    assert_eq!(
+        runs.lines().count(),
+        1,
+        "workspace command validator should run once per invocation, got: {runs}"
+    );
+}

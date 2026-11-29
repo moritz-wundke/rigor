@@ -147,17 +147,18 @@ impl ValidatorRegistry {
                 if !seen.insert(gate_id.clone()) {
                     continue;
                 }
-                if let Some(validator) = self.validators.get(gate_id) {
-                    gates.push(Arc::new(ValidatorGateAdapter {
-                        id: gate_id.clone(),
-                        validator: Arc::clone(validator),
-                        workspace_root: workspace_root.clone(),
-                    }));
+                let validator = if let Some(registered) = self.validators.get(gate_id) {
+                    Some(Arc::clone(registered))
                 } else if let Some(pack) = BuiltinPack::from_name(gate_id) {
-                    let built: Arc<dyn Validator> = Arc::from(pack.build_validator()?);
+                    Some(Arc::from(pack.build_validator()?))
+                } else {
+                    None
+                };
+
+                if let Some(validator) = validator {
                     gates.push(Arc::new(ValidatorGateAdapter {
                         id: gate_id.clone(),
-                        validator: built,
+                        validator,
                         workspace_root: workspace_root.clone(),
                     }));
                 }

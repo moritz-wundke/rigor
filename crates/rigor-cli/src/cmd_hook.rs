@@ -167,7 +167,7 @@ fn detect_agent_from_payload(payload: &Value) -> HookAgent {
     if payload.get("conversation_id").is_some()
         || matches!(
             event_name,
-            "postToolUse" | "preToolUse" | "beforeSubmitPrompt" | "stop"
+            "postToolUse" | "preToolUse" | "beforeShellExecution" | "beforeSubmitPrompt" | "stop"
         )
         || matches!(tool_name, "StrReplace" | "Shell")
     {
@@ -194,7 +194,9 @@ fn resolve_event(raw: &str, payload: &Value) -> Result<HookEvent> {
     };
 
     match candidate.trim().to_ascii_lowercase().as_str() {
-        "pre-tool" | "pretool" | "pretooluse" | "beforetool" => Ok(HookEvent::PreTool),
+        "pre-tool" | "pretool" | "pretooluse" | "beforetool" | "beforeshellexecution" => {
+            Ok(HookEvent::PreTool)
+        }
         "post-tool" | "posttool" | "posttooluse" | "aftertool" => Ok(HookEvent::PostTool),
         "stop" | "afteragent" => Ok(HookEvent::Stop),
         "user-prompt" | "userprompt" | "userpromptsubmit" | "beforeagent"
@@ -303,7 +305,7 @@ fn handle_pre_tool(
     }
 
     let tool_name = extract_tool_name(payload).unwrap_or("");
-    if !is_shell_tool(tool_name) {
+    if !tool_name.is_empty() && !is_shell_tool(tool_name) {
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -314,12 +316,19 @@ fn handle_pre_tool(
         .and_then(Value::as_str)
         .or_else(|| input.as_str())
         .unwrap_or("");
+    if command.trim().is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
 
     if let Some(reason) =
         detect_unsafe_shell_command(command, cfg.validators.ast.sql_allow_destructive)
     {
-        let issue =
-            ValidationIssue::new("pre_tool_safety", Some(tool_name.to_string()), reason, true);
+        let label = if tool_name.is_empty() {
+            "shell"
+        } else {
+            tool_name
+        };
+        let issue = ValidationIssue::new("pre_tool_safety", Some(label.to_string()), reason, true);
         return Ok(emit_failure(policy, agent, 1, &[issue]));
     }
 
@@ -689,26 +698,81 @@ fn extract_modified_file_path(payload: &Value, input: &Value) -> Option<PathBuf>
 }
 
 fn detect_unsafe_shell_command(command: &str, sql_allow_destructive: bool) -> Option<String> {
-    let lower = command.to_ascii_lowercase();
-    if lower.contains("rm -rf /") && !lower.contains("rm -rf /tmp/") {
+    if is_catastrophic_rm(command) {
         return Some("blocked catastrophic filesystem command (`rm -rf /`)".to_string());
     }
-    if lower.contains(":(){ :|:& };:") {
+    let compact: String = command.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.contains(":(){:|:&};:") {
         return Some("blocked fork-bomb shell pattern".to_string());
     }
 
     if !sql_allow_destructive {
-        let destructive_sql = ["drop table", "drop database", "truncate table", "truncate "];
+        let normalized = command
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        let destructive_sql = ["drop table", "drop database", "truncate table"];
         for kw in destructive_sql {
-            if lower.contains(kw) {
+            if normalized.contains(kw) {
                 return Some(format!(
                     "destructive SQL statement (`{}`) blocked by policy (sql_allow_destructive = false)",
-                    kw.trim().to_ascii_uppercase()
+                    kw.to_ascii_uppercase()
                 ));
             }
         }
     }
     None
+}
+
+fn is_catastrophic_rm(command: &str) -> bool {
+    for segment in command.split([';', '|', '&', '\n']) {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let mut idx = 0;
+        while idx < tokens.len()
+            && (tokens[idx] == "sudo" || tokens[idx] == "env" || tokens[idx].contains('='))
+        {
+            idx += 1;
+        }
+        let Some(&bin) = tokens.get(idx) else {
+            continue;
+        };
+        if bin != "rm" && !bin.ends_with("/rm") {
+            continue;
+        }
+
+        let mut recursive = false;
+        let mut targets_root = false;
+        let mut end_of_flags = false;
+        for &tok in &tokens[idx + 1..] {
+            let unquoted = tok.trim_matches(['"', '\'']);
+            if !end_of_flags && unquoted == "--" {
+                end_of_flags = true;
+                continue;
+            }
+            if !end_of_flags && unquoted.starts_with("--") {
+                if unquoted == "--recursive" {
+                    recursive = true;
+                } else if unquoted == "--no-preserve-root" {
+                    targets_root = true;
+                }
+                continue;
+            }
+            if !end_of_flags && unquoted.starts_with('-') && unquoted.len() > 1 {
+                if unquoted[1..].chars().any(|c| c == 'r' || c == 'R') {
+                    recursive = true;
+                }
+                continue;
+            }
+            if matches!(unquoted, "/" | "/*" | "/.") {
+                targets_root = true;
+            }
+        }
+        if recursive && targets_root {
+            return true;
+        }
+    }
+    false
 }
 
 fn emit_failure(
@@ -743,6 +807,15 @@ fn emit_failure(
         let decision = json!({
             "decision": "block",
             "reason": formatted,
+        });
+        if let Ok(text) = serde_json::to_string(&decision) {
+            println!("{text}");
+        }
+    } else if agent == HookAgent::Cursor {
+        let decision = json!({
+            "permission": "deny",
+            "user_message": formatted,
+            "agent_message": formatted,
         });
         if let Ok(text) = serde_json::to_string(&decision) {
             println!("{text}");

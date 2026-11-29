@@ -200,6 +200,75 @@ fn codex_cursor_and_gemini_payloads_normalize_identically() {
         }),
     );
     assert_eq!(pre_ok.status.code(), Some(0));
+
+    // Claude PreToolUse blocks flag/whitespace/chained bypasses and allows safe non-root paths & Unix truncate
+    for bad_cmd in [
+        "rm -rf / && rm -rf /tmp/a",
+        "rm -fr /",
+        "psql -c \"DROP   TABLE users;\"",
+    ] {
+        let claude_pre_bad = run_hook(
+            dir.path(),
+            &["--agent", "claude", "pre-tool"],
+            &json!({
+                "session_id": "norm-claude",
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": { "command": bad_cmd }
+            }),
+        );
+        assert_eq!(
+            claude_pre_bad.status.code(),
+            Some(2),
+            "expected block for `{bad_cmd}`"
+        );
+    }
+    for safe_cmd in ["rm -rf /Users/dev/app/target", "truncate -s 0 app.log"] {
+        let claude_pre_safe = run_hook(
+            dir.path(),
+            &["--agent", "claude", "pre-tool"],
+            &json!({
+                "session_id": "norm-claude",
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": { "command": safe_cmd }
+            }),
+        );
+        assert_eq!(
+            claude_pre_safe.status.code(),
+            Some(0),
+            "expected allow for `{safe_cmd}`"
+        );
+    }
+
+    // Cursor beforeShellExecution (top-level command, no tool_name) blocks destructive SQL & emits deny JSON
+    let cursor_pre_bad = run_hook(
+        dir.path(),
+        &["--agent", "auto", "beforeShellExecution"],
+        &json!({
+            "conversation_id": "norm-cursor",
+            "hook_event_name": "beforeShellExecution",
+            "command": "psql -c \"TRUNCATE TABLE invoices;\""
+        }),
+    );
+    assert_eq!(cursor_pre_bad.status.code(), Some(2));
+    let cursor_pre_json: Value = serde_json::from_slice(&cursor_pre_bad.stdout).unwrap();
+    assert_eq!(cursor_pre_json["permission"], "deny");
+
+    // Gemini BeforeTool blocks destructive shell command and emits JSON block decision
+    let gemini_pre_bad = run_hook(
+        dir.path(),
+        &["--agent", "auto", "BeforeTool"],
+        &json!({
+            "session_id": "norm-gemini",
+            "hook_event_name": "BeforeTool",
+            "tool_name": "run_shell_command",
+            "tool_input": { "command": "rm -rf /" }
+        }),
+    );
+    assert_eq!(gemini_pre_bad.status.code(), Some(2));
+    let gemini_pre_json: Value = serde_json::from_slice(&gemini_pre_bad.stdout).unwrap();
+    assert_eq!(gemini_pre_json["decision"], "block");
 }
 
 #[test]
@@ -307,6 +376,12 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
         serde_json::to_string_pretty(&json!({
             "model": "claude-sonnet-4-6",
             "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Bash",
+                        "hooks": [{ "type": "command", "command": "echo user-claude-pre" }]
+                    }
+                ],
                 "PostToolUse": [
                     {
                         "matcher": "Write",
@@ -342,6 +417,7 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
         serde_json::to_string_pretty(&json!({
             "version": 1,
             "hooks": {
+                "beforeShellExecution": [{ "command": "echo user-cursor-pre" }],
                 "stop": [{ "command": "echo user-cursor-stop" }]
             }
         }))
@@ -355,6 +431,7 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
         serde_json::to_string_pretty(&json!({
             "theme": "dark",
             "hooks": {
+                "BeforeTool": [{ "matcher": "run_shell_command", "hooks": [{ "type": "command", "command": "echo user-gemini-pre" }] }],
                 "AfterTool": [{ "matcher": "write_file", "hooks": [{ "type": "command", "command": "echo user-gemini" }] }]
             }
         }))
@@ -451,9 +528,13 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
         std::fs::read_to_string(dir.path().join(".vscode/mcp.json")).unwrap()
     );
 
-    // Verify pre-existing keys & hooks were preserved alongside Rigor's additions
+    // Verify pre-existing keys & hooks were preserved alongside Rigor's additions (including PreToolUse)
     let claude_json: Value = serde_json::from_str(&claude_after_1).unwrap();
     assert_eq!(claude_json["model"], "claude-sonnet-4-6");
+    assert_eq!(
+        claude_json["hooks"]["PreToolUse"].as_array().unwrap().len(),
+        2
+    );
     assert_eq!(
         claude_json["hooks"]["PostToolUse"]
             .as_array()
@@ -490,10 +571,21 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
     assert!(!empty_cwd.path().join(".claude").exists());
 
     let cursor_json: Value = serde_json::from_str(&cursor_after_1).unwrap();
+    assert_eq!(
+        cursor_json["hooks"]["beforeShellExecution"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(cursor_json["hooks"]["stop"].as_array().unwrap().len(), 2);
 
     let gemini_json: Value = serde_json::from_str(&gemini_after_1).unwrap();
     assert_eq!(gemini_json["theme"], "dark");
+    assert_eq!(
+        gemini_json["hooks"]["BeforeTool"].as_array().unwrap().len(),
+        2
+    );
     assert_eq!(
         gemini_json["hooks"]["AfterTool"].as_array().unwrap().len(),
         2

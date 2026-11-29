@@ -41,7 +41,7 @@ pub enum ConfigError {
     Parse {
         path: PathBuf,
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     #[error("invalid configuration: {message}")]
@@ -100,4 +100,15 @@ pub enum EngineError {
 
     #[error("engine internal error: {0}")]
     Internal(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_types_stay_under_clippy_large_err_threshold() {
+        assert!(std::mem::size_of::<ConfigError>() < 128);
+        assert!(std::mem::size_of::<CoreError>() < 128);
+    }
 }

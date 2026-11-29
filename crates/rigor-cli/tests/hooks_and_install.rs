@@ -625,8 +625,12 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
     );
 
     assert!(!dir.path().join(".claude/skills/rigor/SKILL.md").exists());
+    assert!(!dir.path().join(".claude/skills/rigor").exists());
     assert!(!dir.path().join(".gemini/skills/rigor/SKILL.md").exists());
+    assert!(!dir.path().join(".gemini/skills/rigor").exists());
     assert!(!dir.path().join(".cursor/rules/rigor.mdc").exists());
+    assert!(!dir.path().join(".cursor/mcp.json").exists());
+    assert!(!dir.path().join(".vscode/mcp.json").exists());
 
     let claude_after_un: Value = serde_json::from_str(
         &std::fs::read_to_string(dir.path().join(".claude/settings.json")).unwrap(),
@@ -634,7 +638,57 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
     .unwrap();
     assert_eq!(claude_after_un["model"], "claude-sonnet-4-6");
     assert_eq!(
+        claude_after_un["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
         claude_after_un["hooks"]["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let codex_after_un: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join(".codex/hooks.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(codex_after_un["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert!(codex_after_un["hooks"].get("PreToolUse").is_none());
+
+    let cursor_after_un: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join(".cursor/hooks.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        cursor_after_un["hooks"]["beforeShellExecution"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        cursor_after_un["hooks"]["stop"].as_array().unwrap().len(),
+        1
+    );
+
+    let gemini_after_un: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join(".gemini/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(gemini_after_un["theme"], "dark");
+    assert_eq!(
+        gemini_after_un["hooks"]["BeforeTool"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        gemini_after_un["hooks"]["AfterTool"]
             .as_array()
             .unwrap()
             .len(),
@@ -645,10 +699,33 @@ fn install_is_non_destructive_and_idempotent_across_all_agents() {
     assert!(agents_after_un.contains("# Project Rules"));
     assert!(agents_after_un.contains("Keep code clean."));
     assert!(!agents_after_un.contains("<!-- rigor:start -->"));
+    assert!(!agents_after_un.ends_with("\n\n"));
 
     let mcp_after_un: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join(".mcp.json")).unwrap())
             .unwrap();
     assert!(mcp_after_un["mcpServers"]["existing"].is_object());
     assert!(mcp_after_un["mcpServers"].get("rigor").is_none());
+
+    // Second uninstall is idempotent
+    let un_2 = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["uninstall", "--all"])
+        .output()
+        .unwrap();
+    assert!(un_2.status.success());
+
+    // `--global` uninstall removes global Rigor artifacts cleanly
+    let global_un = Command::new(rigor_bin())
+        .current_dir(empty_cwd.path())
+        .env("HOME", fake_home.path())
+        .args(["uninstall", "--global", "--all"])
+        .output()
+        .unwrap();
+    assert!(global_un.status.success());
+    assert!(!fake_home
+        .path()
+        .join(".claude/skills/rigor/SKILL.md")
+        .exists());
+    assert!(!fake_home.path().join(".codex/AGENTS.md").exists());
 }

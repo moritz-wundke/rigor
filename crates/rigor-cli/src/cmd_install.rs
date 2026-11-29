@@ -582,6 +582,11 @@ pub fn run_uninstall(
                 if !args.dry_run && path.exists() {
                     fs::remove_file(&path)
                         .with_context(|| format!("failed to remove `{}`", path.display()))?;
+                    if let Some(parent) = path.parent() {
+                        if parent.file_name().and_then(|n| n.to_str()) == Some("rigor") {
+                            let _ = fs::remove_dir(parent);
+                        }
+                    }
                 }
                 eprintln!("{prefix}{} (removed)", path.display());
             }
@@ -618,9 +623,7 @@ fn plan_strip_rigor_hooks(path: PathBuf) -> Result<UninstallAction> {
         let mut empty_keys = Vec::new();
         for (event_key, val) in hooks.iter_mut() {
             if let Some(arr) = val.as_array_mut() {
-                let before = arr.len();
-                arr.retain(|item| !entry_is_rigor_hook(item));
-                if arr.len() != before {
+                if strip_rigor_hooks_from_array(arr) {
                     changed = true;
                 }
                 if arr.is_empty() {
@@ -639,9 +642,49 @@ fn plan_strip_rigor_hooks(path: PathBuf) -> Result<UninstallAction> {
     if !changed {
         return Ok(UninstallAction::Unchanged);
     }
-    let mut rendered = serde_json::to_string_pretty(&Value::Object(root))?;
-    rendered.push('\n');
-    Ok(UninstallAction::WriteFile(path, rendered))
+    let only_cursor_version = root.len() == 1
+        && root.contains_key("version")
+        && path.file_name().and_then(|n| n.to_str()) == Some("hooks.json");
+    if root.is_empty() || only_cursor_version {
+        return Ok(UninstallAction::DeleteFile(path));
+    }
+    Ok(UninstallAction::WriteFile(path, render_json_object(root)?))
+}
+
+/// Removes only Rigor hook commands from an event array, preserving unrelated user hooks
+/// even when they share a matcher group's nested `hooks` array.
+fn strip_rigor_hooks_from_array(arr: &mut Vec<Value>) -> bool {
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(arr.len());
+
+    for mut item in arr.drain(..) {
+        if item
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|c| c.contains("rigor hook"))
+        {
+            changed = true;
+            continue;
+        }
+        if let Some(sub_hooks) = item.get_mut("hooks").and_then(Value::as_array_mut) {
+            let before = sub_hooks.len();
+            sub_hooks.retain(|h| {
+                !h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c.contains("rigor hook"))
+            });
+            if sub_hooks.len() != before {
+                changed = true;
+            }
+            if sub_hooks.is_empty() {
+                continue;
+            }
+        }
+        kept.push(item);
+    }
+
+    *arr = kept;
+    changed
 }
 
 fn plan_strip_mcp_entry(path: PathBuf, servers_key: &str) -> Result<UninstallAction> {
@@ -649,19 +692,28 @@ fn plan_strip_mcp_entry(path: PathBuf, servers_key: &str) -> Result<UninstallAct
         return Ok(UninstallAction::Unchanged);
     }
     let mut root = read_json_object(&path)?;
-    let removed = root
-        .get_mut(servers_key)
-        .and_then(Value::as_object_mut)
-        .and_then(|servers| servers.remove("rigor"))
-        .is_some();
-
+    let mut removed = false;
+    let mut empty_servers = false;
+    if let Some(servers) = root.get_mut(servers_key).and_then(Value::as_object_mut) {
+        removed = servers.remove("rigor").is_some();
+        empty_servers = servers.is_empty();
+    }
     if !removed {
         return Ok(UninstallAction::Unchanged);
     }
+    if empty_servers {
+        root.remove(servers_key);
+    }
+    if root.is_empty() {
+        return Ok(UninstallAction::DeleteFile(path));
+    }
+    Ok(UninstallAction::WriteFile(path, render_json_object(root)?))
+}
 
+fn render_json_object(root: Map<String, Value>) -> Result<String> {
     let mut rendered = serde_json::to_string_pretty(&Value::Object(root))?;
     rendered.push('\n');
-    Ok(UninstallAction::WriteFile(path, rendered))
+    Ok(rendered)
 }
 
 fn plan_strip_agents_markdown(path: PathBuf) -> Result<UninstallAction> {
@@ -678,7 +730,7 @@ fn plan_strip_agents_markdown(path: PathBuf) -> Result<UninstallAction> {
     };
     let end_idx = start_idx + rel_end + RIGOR_END_MARKER.len();
     let before = existing[..start_idx].trim_end();
-    let after = existing[end_idx..].trim_start();
+    let after = existing[end_idx..].trim();
 
     let next = match (before.is_empty(), after.is_empty()) {
         (true, true) => String::new(),

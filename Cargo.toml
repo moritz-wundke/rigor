@@ -41,7 +41,7 @@ tree-sitter-c-sharp = "0.23"
 sqlparser = "0.55"
 rhai = { version = "1", features = ["serde", "sync"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
-extism = "~1.9"
+extism = ">=1.15, <1.35"
 sha2 = "0.10"
 wat = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2", "charset"] }

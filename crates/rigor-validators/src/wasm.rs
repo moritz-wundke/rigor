@@ -121,7 +121,7 @@ impl WasmValidator {
                     };
 
                 let has_validate_export = Plugin::new_from_compiled(&compiled)
-                    .map(|mut p| p.function_exists("validate"))
+                    .map(|p| p.function_exists("validate"))
                     .unwrap_or(false);
 
                 if !has_validate_export {

@@ -578,3 +578,199 @@ fn e2e_mcp_binary_handshake_verify_validate_file_and_hints() {
     assert_eq!(lines[3]["result"]["isError"], false);
     assert_eq!(lines[4]["result"]["isError"], false);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_rigor_run_supports_piped_stdin_system_schema_target_path_and_audit_log() {
+    let seen_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&seen_bodies);
+
+    let mock_openai = axum::Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let captured = Arc::clone(&captured);
+            async move {
+                let mut guard = captured.lock().unwrap();
+                let attempt = guard.len();
+                guard.push(body);
+                let content = if attempt == 0 {
+                    r#"{"price": -5}"#
+                } else {
+                    r#"{"price": 25}"#
+                };
+                Json(json!({
+                    "id": "chatcmpl-run-e2e",
+                    "object": "chat.completion",
+                    "choices": [{ "index": 0, "message": { "role": "assistant", "content": content }, "finish_reason": "stop" }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+                }))
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock_openai).await.unwrap();
+    });
+
+    let dir = TempDir::new().unwrap();
+    let audit_log = dir.path().join(".rigor/run-audit.jsonl");
+    std::fs::write(
+        dir.path().join("price.schema.json"),
+        r#"{"type":"object","required":["price"],"properties":{"price":{"type":"number","minimum":0}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("rigor.toml"),
+        format!(
+            r#"
+[default]
+level = "L1"
+audit_log_path = ".rigor/run-audit.jsonl"
+
+[models]
+generator = "openai/gpt-4o-mini"
+
+[providers.openai]
+base_url = "http://{upstream_addr}/v1"
+"#
+        ),
+    )
+    .unwrap();
+
+    let mut child = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .env("OPENAI_API_KEY", "sk-run-e2e-test")
+        .args([
+            "run",
+            "--system",
+            "Return strict JSON only.",
+            "--schema",
+            "price.schema.json",
+            "--target-path",
+            "data/price.json",
+            "--audit",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"Produce a price object")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        r#"{"price": 25}"#
+    );
+
+    {
+        let bodies = seen_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["messages"][0]["role"], "system");
+        assert_eq!(
+            bodies[0]["messages"][0]["content"],
+            "Return strict JSON only."
+        );
+    }
+
+    let audit_raw = std::fs::read_to_string(&audit_log).unwrap();
+    let audit_row: Value = serde_json::from_str(audit_raw.trim()).unwrap();
+    assert_eq!(audit_row["verified"], true);
+    assert_eq!(audit_row["attempts"], 2);
+    assert!(!audit_raw.contains("sk-run-e2e-test"));
+
+    // Reject path traversal in `--target-path`
+    let bad_path = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["run", "--target-path", "../etc/passwd", "hello"])
+        .output()
+        .unwrap();
+    assert!(!bad_path.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_path.stderr).contains("relative workspace path"),
+        "expected traversal rejection, got: {}",
+        String::from_utf8_lossy(&bad_path.stderr)
+    );
+
+    // Exhausted retries (fail-closed) still persist a `verified: false` audit receipt
+    let fail_mock = axum::Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(json!({
+                "id": "chatcmpl-run-fail",
+                "object": "chat.completion",
+                "choices": [{ "index": 0, "message": { "role": "assistant", "content": r#"{"price": -99}"# }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10 }
+            }))
+        }),
+    );
+    let fail_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fail_addr = fail_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(fail_listener, fail_mock).await.unwrap();
+    });
+    let fail_dir = TempDir::new().unwrap();
+    let fail_audit_log = fail_dir.path().join(".rigor/fail-audit.jsonl");
+    std::fs::write(
+        fail_dir.path().join("price.schema.json"),
+        r#"{"type":"object","required":["price"],"properties":{"price":{"type":"number","minimum":0}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        fail_dir.path().join("rigor.toml"),
+        format!(
+            r#"
+[default]
+level = "L1"
+audit_log_path = ".rigor/fail-audit.jsonl"
+
+[models]
+generator = "openai/gpt-4o-mini"
+
+[providers.openai]
+base_url = "http://{fail_addr}/v1"
+"#
+        ),
+    )
+    .unwrap();
+
+    let mut fail_child = Command::new(rigor_bin())
+        .current_dir(fail_dir.path())
+        .env("OPENAI_API_KEY", "sk-run-fail-test")
+        .args([
+            "run",
+            "--stdin",
+            "--schema",
+            "price.schema.json",
+            "--fail-mode",
+            "closed",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    fail_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"Return a price")
+        .unwrap();
+    let fail_out = fail_child.wait_with_output().unwrap();
+    assert!(!fail_out.status.success());
+
+    let fail_audit_raw = std::fs::read_to_string(&fail_audit_log).unwrap();
+    let fail_audit_row: Value = serde_json::from_str(fail_audit_raw.trim()).unwrap();
+    assert_eq!(fail_audit_row["verified"], false);
+    assert!(!fail_audit_raw.contains("sk-run-fail-test"));
+}

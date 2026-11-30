@@ -1,10 +1,20 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
+use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
-use rigor_core::{RigorConfig, RigorLevel};
+use rigor_core::{FailMode, RigorConfig, RigorLevel};
 use rigor_telemetry::TelemetryStore;
+
+/// Reads and parses a JSON Schema file passed via `--schema`.
+pub fn load_schema_file(schema_path: &Path) -> anyhow::Result<serde_json::Value> {
+    let raw = fs::read_to_string(schema_path)
+        .with_context(|| format!("failed to read schema `{}`", schema_path.display()))?;
+    serde_json::from_str(&raw)
+        .with_context(|| format!("invalid JSON in schema `{}`", schema_path.display()))
+}
 
 /// Returns the parent directory of an explicit `--config` path when non-empty.
 pub fn config_base_dir(config_path: Option<&Path>) -> Option<&Path> {
@@ -64,6 +74,10 @@ pub struct Cli {
 
 fn parse_rigor_level(raw: &str) -> Result<RigorLevel, String> {
     RigorLevel::from_str(raw).map_err(|e| e.to_string())
+}
+
+fn parse_fail_mode(raw: &str) -> Result<FailMode, String> {
+    FailMode::from_str(raw).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Subcommand)]
@@ -153,13 +167,33 @@ pub struct ValidateArgs {
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
-    /// Prompt string to send through ExecutionEngine
-    #[arg(conflicts_with = "prompt_file")]
+    /// Prompt string to send through ExecutionEngine (or pipe prompt on stdin)
+    #[arg(conflicts_with_all = ["prompt_file", "stdin"])]
     pub prompt: Option<String>,
 
     /// Read prompt from a file path
-    #[arg(long)]
+    #[arg(long, conflicts_with = "stdin")]
     pub prompt_file: Option<PathBuf>,
+
+    /// Explicitly read prompt from stdin
+    #[arg(long)]
+    pub stdin: bool,
+
+    /// Optional system prompt prepended to the conversation
+    #[arg(long)]
+    pub system: Option<String>,
+
+    /// Explicit JSON Schema path override
+    #[arg(long)]
+    pub schema: Option<PathBuf>,
+
+    /// Optional workspace-relative target file path (for AST language detection & adaptive hints)
+    #[arg(long)]
+    pub target_path: Option<PathBuf>,
+
+    /// Fail mode override when retries are exhausted (`closed` | `open`)
+    #[arg(long, value_parser = parse_fail_mode)]
+    pub fail_mode: Option<FailMode>,
 
     /// Print structured AuditReceipt summary to stderr
     #[arg(long)]

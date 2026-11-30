@@ -12,7 +12,7 @@ use rigor_core::{
 use rigor_validators::{extract::language_from_context, ValidatorRegistry};
 use serde_json::json;
 
-use crate::cli::{config_base_dir, ValidateArgs};
+use crate::cli::{config_base_dir, load_schema_file, ValidateArgs};
 
 const SKIPPED_DIRS: &[&str] = &[
     ".git",
@@ -70,16 +70,10 @@ pub async fn execute(
 
     let targets = load_payloads(args)?;
 
-    let schema_override = if let Some(schema_path) = &args.schema {
-        let raw = fs::read_to_string(schema_path)
-            .with_context(|| format!("failed to read schema `{}`", schema_path.display()))?;
-        let val: serde_json::Value = serde_json::from_str(&raw)
-            .with_context(|| format!("invalid JSON in schema `{}`", schema_path.display()))?;
+    let schema_override = args.schema.as_deref().map(load_schema_file).transpose()?;
+    if let Some(ref val) = schema_override {
         policy.schema = Some(val.clone());
-        Some(val)
-    } else {
-        None
-    };
+    }
 
     let cwd = std::env::current_dir().ok();
     let registry = ValidatorRegistry::from_config_with_base(&cfg, config_base_dir(config_path))?;

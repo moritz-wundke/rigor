@@ -1,0 +1,197 @@
+---
+id: quickstart
+title: Run Rigor in 5 Minutes
+sidebar_label: 5-Minute Quickstart
+sidebar_position: 2
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Run Rigor in 5 Minutes
+
+Get Rigor installed, enforcing `<1ms` deterministic checks in your repository and AI coding agents, and running closed-loop self-healing in **5 minutes**.
+
+---
+
+## Minute 1: Install `rigor`
+
+<Tabs>
+  <TabItem value="cargo-git" label="Cargo (Git)" default>
+
+Install directly from GitHub into `~/.cargo/bin` (requires Rust `1.85+`):
+
+```bash
+cargo install --git https://github.com/moritz-wundke/rigor rigor-cli
+```
+
+  </TabItem>
+  <TabItem value="binary" label="Prebuilt Binary (macOS / Linux)">
+
+Download the latest prebuilt archive from [GitHub Releases](https://github.com/moritz-wundke/rigor/releases):
+
+```bash
+# Apple Silicon macOS (use x86_64-apple-darwin or x86_64-unknown-linux-gnu as needed)
+TARGET="aarch64-apple-darwin"
+curl -fsSL "https://github.com/moritz-wundke/rigor/releases/latest/download/rigor-$(curl -fsSL https://api.github.com/repos/moritz-wundke/rigor/releases/latest | grep -o '\"tag_name\": *\"[^\"]*\"' | cut -d'\"' -f4)-${TARGET}.tar.gz" \
+  | tar -xz rigor
+sudo mv rigor /usr/local/bin/rigor
+```
+
+  </TabItem>
+  <TabItem value="source" label="From Local Clone">
+
+```bash
+git clone https://github.com/moritz-wundke/rigor.git
+cd rigor
+cargo install --path crates/rigor-cli
+```
+
+  </TabItem>
+</Tabs>
+
+Verify `rigor` is on your `PATH`:
+
+```bash
+rigor --version
+```
+
+---
+
+## Minute 2: Initialize Your Workspace
+
+Run `rigor init` at the root of your project (or create the `/tmp/rigor-demo` sandbox below to test JSON Schema + business rules + SQL gates right away):
+
+```bash
+mkdir -p /tmp/rigor-demo && cd /tmp/rigor-demo
+rigor init --preset fintech
+```
+
+:::tip Auto-Detection for Existing Repos
+In your own repository, run `rigor init --preset auto`. Rigor inspects `Cargo.toml`, `tsconfig.json`, `pyproject.toml`, or `ProjectSettings/ProjectVersion.txt` and scaffolds tailored validators for `rust`, `typescript`, `python`, `unity`, or `generic`.
+:::
+
+This creates two files:
+- `rigor.toml` — strictness policies (`L1`–`L4`), AST languages, and an inline Rhai invariant (`EUR` invoices must include `vat_rate`, `total_amount >= 0`).
+- `schemas/output.schema.json` — starter JSON Schema.
+
+---
+
+## Minute 3: Wire Up Your AI Coding Agents
+
+Install non-destructive lifecycle hooks, skills, rules, and MCP configs in one command:
+
+```bash
+# Preview changes first (optional):
+rigor install --all --dry-run
+
+# Wire up detected agents (Claude Code, Cursor, Codex CLI, Gemini CLI, MCP):
+rigor install --all
+```
+
+Whenever an agent writes or edits a file with a syntax error, architectural violation, leaked secret, or destructive SQL query, `rigor hook` catches it in `<1ms`, exits with code `2`, and feeds exact `file:line:col` diagnostics back to the agent so it self-heals on the spot.
+
+---
+
+## Minute 4: Run Sub-Millisecond Offline Checks
+
+Test deterministic validation right from your terminal—no network or LLM keys required:
+
+### 1. Catch a business-rule & schema bug
+
+```bash
+echo '{"total_amount": 120.0, "currency": "EUR", "vat_rate": null}' \
+  | rigor validate --stdin --lang json
+```
+
+```text
+[RIGOR L2] ✗ Failed (1 issue(s), 320µs):
+  - [rhai]: EUR invoices require an explicit vat_rate
+```
+
+Fix `vat_rate` and watch it pass:
+
+```bash
+echo '{"total_amount": 120.0, "currency": "EUR", "vat_rate": 0.19}' \
+  | rigor validate --stdin --lang json
+```
+
+```text
+[RIGOR L2] ✓ Verified (290µs)
+```
+
+### 2. Block destructive SQL inside Markdown responses
+
+```bash
+cat << 'EOF' | rigor validate --stdin --lang sql
+```sql
+SELECT id, email FROM users WHERE active = true;
+DROP TABLE users;
+```
+EOF
+```
+
+```text
+[RIGOR L2] ✗ Failed (1 issue(s), 410µs):
+  - [sql] sql:statement:2: destructive SQL statement `DROP` is disallowed by policy
+```
+
+### 3. Validate files or entire directories recursively
+
+```bash
+rigor validate src/
+```
+
+---
+
+## Minute 5: Turn On Closed-Loop Self-Healing
+
+Have an API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) or local [Ollama](https://ollama.com)? Let Rigor run the full `Generate → Validate → Repair` loop automatically.
+
+### Option A: Drop-in Hold-and-Verify HTTP/SSE Proxy
+
+Start the proxy on port `8787`:
+
+```bash
+rigor proxy
+```
+
+Point **any** Anthropic or OpenAI SDK / client base URL to `http://127.0.0.1:8787`:
+
+```bash
+curl -s http://127.0.0.1:8787/v1/messages \
+  -H "content-type: application/json" \
+  -H "x-api-key: $ANTHROPIC_API_KEY" \
+  -H "X-Rigor-Level: L2" \
+  -d '{
+    "model": "anthropic/claude-sonnet-4-6",
+    "max_tokens": 256,
+    "messages": [
+      {"role": "user", "content": "Return a JSON invoice for 99.50 EUR with 19% VAT."}
+    ]
+  }'
+```
+
+Rigor holds unverified tokens (even on `"stream": true` SSE requests, sending `: rigor-validating` heartbeats), repairs invalid outputs behind the scenes, and returns `X-Rigor-Verified: true`.
+
+### Option B: Single-Shot CLI Execution
+
+```bash
+rigor run --audit "/rigor L2 Generate a JSON invoice for 250.00 EUR with 19% VAT."
+```
+
+### Inspect Your Telemetry
+
+Every time an initial failure self-heals on retry, Rigor captures a verified `(rejected, chosen)` training pair in `.rigor/telemetry.db`:
+
+```bash
+rigor stats
+```
+
+---
+
+## Next Steps
+
+- **[4 Ways to Run Rigor](./modes.md)** — recipes for Agent Hooks, HTTP Proxy, MCP Server, and CI pipelines.
+- **[Configuration & Validator Packs](./configuration.md)** — strictness levels (`L1`–`L4`), built-in packs (`security-all`, `unity-architecture`, `sql-safe`), and adaptive micro-hints.
+- **[CLI & Wire Protocol Reference](./cli-reference.md)** — every subcommand, flag, inline `/rigor` directive, and `X-Rigor-*` header.

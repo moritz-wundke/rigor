@@ -15,21 +15,22 @@ Instead of hoping prompts like *"please output valid JSON and follow all rules"*
 
 ---
 
-## Quickstart
+## Run Rigor in 5 Minutes
 
-> **Full Guides:**
-> - **[Installation, Getting Started & 5-Minute End-to-End Guide](docs/GETTING_STARTED.md)**
-> - **[Workflow Friction & Onboarding Improvement Notes](docs/WORKFLOW_IMPROVEMENTS.md)**
+> **Documentation:** **[https://moritz-wundke.github.io/rigor/](https://moritz-wundke.github.io/rigor/)**
+> - [Introduction](docs/index.md) · [5-Minute Quickstart](docs/quickstart.mdx) · [4 Ways to Run](docs/modes.md) · [Config & Validator Packs](docs/configuration.md) · [CLI & Wire Reference](docs/cli-reference.md)
 
-### 1. Build & Install Locally
+### 1. Install `rigor`
 
 ```bash
-# Install `rigor` into ~/.cargo/bin (recommended so `rigor` is on your PATH):
-cargo install --path crates/rigor-cli
+# Install directly from GitHub into ~/.cargo/bin:
+cargo install --git https://github.com/moritz-wundke/rigor rigor-cli
 
-# Or build a standalone release binary at ./target/release/rigor:
-cargo build --release --bin rigor
+# Or from a local clone:
+cargo install --path crates/rigor-cli
 ```
+
+*(Prebuilt binaries for macOS, Linux, and Windows are also available on [GitHub Releases](https://github.com/moritz-wundke/rigor/releases).)*
 
 ### 2. Initialize a Workspace
 
@@ -57,6 +58,7 @@ rigor install --claude --codex --cursor --gemini --mcp
 
 ```bash
 # Offline deterministic check (<1ms, zero API keys required)
+rigor validate src/
 echo '{"total_amount": 120.0, "currency": "EUR", "vat_rate": 0.19}' \
   | rigor validate --stdin --lang json
 
@@ -69,7 +71,8 @@ rigor proxy --port 0
 Point any OpenAI- or Anthropic-compatible SDK/client base URL at `http://127.0.0.1:8787`:
 - `POST /v1/messages` (Anthropic Messages API, streaming & non-streaming)
 - `POST /v1/chat/completions` (OpenAI Chat Completions API, streaming & non-streaming)
-- `GET /health`
+- `POST /v1/responses` (OpenAI Responses API)
+- `GET /v1/models` & `GET /health`
 
 ---
 
@@ -123,12 +126,15 @@ Rigor **never** logs or writes API keys or auth headers to `stdout`, `stderr`, a
 | Command | Purpose |
 | --- | --- |
 | `rigor init [--preset auto\|generic\|json\|rust\|python\|typescript\|sql\|fintech\|unity] [--force]` | Scaffold starter `rigor.toml` and `schemas/output.schema.json` |
-| `rigor validate\|check [--file <PATH> \| --stdin] [--schema <PATH>] [--lang <LANG>] [--json] [--hook-style]` | Offline deterministic validation (exit `1`, or `2` with `--hook-style`) |
-| `rigor run [<PROMPT> \| --prompt-file <PATH>] [--audit]` | Execute a prompt through `ExecutionEngine` |
+| `rigor validate\|check [PATH...] [--file <PATH> \| --stdin] [--schema <PATH>] [--lang <LANG>] [--json] [--hook-style]` | Offline deterministic validation across files, directories, or stdin |
+| `rigor run [<PROMPT> \| --prompt-file <PATH> \| --stdin] [--system <TEXT>] [--audit]` | Execute a prompt through `ExecutionEngine` |
 | `rigor proxy [--host <HOST>] [--port <PORT>] [--bind <HOST:PORT>]` | Start Hold-and-Verify HTTP/SSE reverse proxy |
-| `rigor mcp [--workspace <PATH>]` | Start stdio JSON-RPC 2.0 MCP server (`verify_output`, `validate_file`, `get_adaptive_hints`) |
+| `rigor mcp [--workspace <PATH>]` | Start stdio JSON-RPC 2.0 MCP server (`verify_output`, `validate_file`, `get_adaptive_hints`, `verify_stage`) |
 | `rigor hook [--agent auto\|claude\|codex\|cursor\|gemini] <pre-tool\|post-tool\|stop\|user-prompt>` | Cross-agent lifecycle hook handler with session infinite-loop guard |
 | `rigor install [--all] [--claude] [--codex] [--cursor] [--gemini] [--mcp] [--global] [--dry-run]` | Non-destructively install skills, rules, hooks, and MCP entries |
+| `rigor uninstall [--all] [--claude] [--codex] [--cursor] [--gemini] [--mcp] [--global] [--dry-run]` | Non-destructively remove Rigor skills, rules, hooks, and MCP entries |
+| `rigor packs [--json]` | List core validators, built-in packs, custom Wasm plugins, and active levels |
+| `rigor stage <status\|run\|reset>` | Inspect, execute, or reset multi-stage deterministic choreography (`[[stages]]`) |
 | `rigor stats [--json]` | Show rolling per-rule failure stats, active adaptive hints, and repair trace count |
 | `rigor export-dataset [--format dpo\|sft] --output <PATH> [--rule <FILTER>]` | Export captured repair pairs to DPO or SFT JSONL |
 | `rigor distill [--min-occurrences 3] [--out .rigor/packs/custom-invariants.wasm] [--pack-name <NAME>]` | Mine SQLite repair traces into oracle-verified Wasm packs |

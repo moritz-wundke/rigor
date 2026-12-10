@@ -23,3 +23,9 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 .DS_Store
+
+# Docusaurus website build & dependencies
+website/node_modules/
+website/build/
+website/.docusaurus/
+website/.cache-loader/

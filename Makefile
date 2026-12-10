@@ -1,4 +1,4 @@
-.PHONY: test lint bench-mock bench-free bench-cloud
+.PHONY: test lint bench-mock bench-free bench-cloud docs-dev docs-build
 
 test:
 	cargo test --workspace --offline
@@ -22,3 +22,9 @@ bench-cloud:
 	mkdir -p target/bench
 	cargo run -p rigor-bench -- --dataset rigor-bench/datasets --out target/bench/cloud-results.json
 	python3 rigor-bench/scripts/report.py target/bench/cloud-results.json --csv target/bench/cloud-summary.csv
+
+docs-dev:
+	npm --prefix website start
+
+docs-build:
+	npm --prefix website run build

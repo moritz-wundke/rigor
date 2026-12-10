@@ -139,7 +139,7 @@ const config: Config = {
           ],
         },
       ],
-      copyright: `Copyright © ${new Date().getFullYear()} Moritz Wundke · Released under the MIT License`,
+      copyright: `Copyright © ${new Date().getFullYear()} Rigor Contributors · Released under the MIT License`,
     },
     prism: {
       theme: prismThemes.github,

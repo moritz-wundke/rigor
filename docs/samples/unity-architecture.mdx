@@ -1,0 +1,119 @@
+---
+id: unity-architecture
+title: Unity Hot-Loop & Asmdef Architecture Gate
+sidebar_label: Unity C# & Asmdef Gate
+sidebar_position: 5
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Unity Hot-Loop & Asmdef Architecture Gate
+
+## Preamble
+
+| Surface | Level | Active Validators | API Key Required |
+| :--- | :--- | :--- | :--- |
+| `rigor validate` / `rigor hook` | `L2` | `unity-architecture`, `ast` (`c_sharp`), `secrets-scan` | No |
+
+Enforces frame-rate safety and clean assembly layering in Unity C# projects using the composite `unity-architecture` pack (`unity-asmdef` + `unity-csharp` + `unity-separation`).
+
+## Why
+
+AI coding agents frequently introduce `GetComponent<T>()`, `Camera.main`, `GameObject.Find()`, or LINQ allocations inside `Update()` / `FixedUpdate()`—which compile cleanly in C# but cause severe per-frame GC spikes—or reference `UnityEngine` APIs inside pure `/Domain/` assemblies. Rigor inspects the C# Tree-sitter AST and workspace `.asmdef` dependency graph in milliseconds without launching the Unity Editor.
+
+## Usage
+
+Initialize with the `unity` preset (auto-selected whenever `ProjectSettings/ProjectVersion.txt` is present) and validate your `Assets/` tree:
+
+```bash
+rigor init --preset unity
+rigor install --all
+
+# Validate a single script or the full Assets/ directory recursively:
+rigor validate Assets/Scripts/
+```
+
+Generated `rigor.toml` level configuration:
+
+```toml
+[levels.L2]
+max_retries = 3
+validators = ["unity-architecture", "ast", "secrets-scan"]
+```
+
+## Input / Output
+
+<Tabs>
+  <TabItem value="rejected" label="Rejected Input (PlayerTracker.cs)" default>
+
+```csharp
+using System.Linq;
+using UnityEngine;
+
+public class PlayerTracker : MonoBehaviour
+{
+    public float speed = 5f; // Public mutable MonoBehaviour state
+
+    void Update()
+    {
+        var rb = GetComponent<Rigidbody>();
+        var cam = Camera.main;
+        if (rb != null && cam != null)
+        {
+            rb.velocity = cam.transform.forward * speed;
+        }
+    }
+}
+```
+
+  </TabItem>
+  <TabItem value="verified" label="Verified Output (Cached & Encapsulated)">
+
+```csharp
+using UnityEngine;
+
+public class PlayerTracker : MonoBehaviour
+{
+    [SerializeField] private float speed = 5f;
+
+    private Rigidbody _rb;
+    private Camera _mainCamera;
+
+    void Awake()
+    {
+        _rb = GetComponent<Rigidbody>();
+        _mainCamera = Camera.main;
+    }
+
+    void Update()
+    {
+        if (_rb != null && _mainCamera != null)
+        {
+            _rb.velocity = _mainCamera.transform.forward * speed;
+        }
+    }
+}
+```
+
+  </TabItem>
+</Tabs>
+
+## What to Expect
+
+Rigor pinpoints each hot-loop allocation/lookup and encapsulation violation with remediation hints:
+
+```text
+$ rigor validate Assets/Scripts/PlayerTracker.cs
+[RIGOR L2] ✗ Failed (3 issue(s), 620µs):
+  - [unity-csharp] Assets/Scripts/PlayerTracker.cs:6:5: public mutable field `speed` on MonoBehaviour; prefer `[SerializeField] private`
+  - [unity-csharp] Assets/Scripts/PlayerTracker.cs:10:18: expensive `GetComponent` call inside hot loop `Update`; cache in `Awake`/`Start`
+  - [unity-csharp] Assets/Scripts/PlayerTracker.cs:11:19: `Camera.main` lookup inside hot loop `Update`; cache reference outside per-frame callbacks
+```
+
+After moving lookups to `Awake()` and encapsulating `speed` with `[SerializeField] private`:
+
+```text
+$ rigor validate Assets/Scripts/PlayerTracker.cs
+[RIGOR L2] ✓ Verified (390µs)
+```

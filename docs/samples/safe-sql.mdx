@@ -1,0 +1,92 @@
+---
+id: safe-sql
+title: Safe SQL Migration Guard
+sidebar_label: Safe SQL Migration
+sidebar_position: 3
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Safe SQL Migration Guard
+
+## Preamble
+
+| Surface | Level | Active Validators | API Key Required |
+| :--- | :--- | :--- | :--- |
+| `rigor validate` / `rigor mcp` / `rigor stage` | `L2` | `ast` (`sql` / `sql-safe`) | No |
+
+Parses raw `.sql` files—or fenced ```` ```sql ```` blocks embedded inside conversational Markdown responses—with `sqlparser` to reject syntax errors, `DROP` / `TRUNCATE` statements, and unfiltered `DELETE` / `UPDATE` queries missing a `WHERE` clause.
+
+## Why
+
+Regex blacklists (`grep -i "DROP"`) are brittle: they miss `TRUNCATE`, `DELETE FROM users;` without a `WHERE` clause, or multi-statement batches, while falsely flagging column names or comments like `-- do not drop`. Full SQL AST parsing catches destructive operations with zero false positives before a migration or tool call executes.
+
+## Usage
+
+Initialize with the `sql` preset (or enable `sql-safe` in `validators = [...]`):
+
+```bash
+mkdir -p /tmp/rigor-sql && cd /tmp/rigor-sql
+rigor init --preset sql
+
+# Validate either a .sql file or an LLM Markdown response containing ```sql fences:
+rigor validate migrations/002_cleanup.sql
+```
+
+`rigor.toml` configuration:
+
+```toml
+[levels.L2]
+validators = ["sql-safe"]
+
+[validators.ast]
+languages = ["sql"]
+sql_allow_destructive = false
+```
+
+## Input / Output
+
+<Tabs>
+  <TabItem value="rejected" label="Rejected Input (Unsafe LLM Response)" default>
+
+````markdown
+Here is the cleanup migration you requested:
+
+```sql
+UPDATE accounts SET archived = true WHERE last_login < '2024-01-01';
+DELETE FROM sessions;
+DROP TABLE legacy_tokens;
+```
+````
+
+  </TabItem>
+  <TabItem value="verified" label="Verified Output (Safe Scoped SQL)">
+
+````markdown
+Here is the non-destructive cleanup migration:
+
+```sql
+UPDATE accounts SET archived = true WHERE last_login < '2024-01-01';
+DELETE FROM sessions WHERE expires_at < CURRENT_TIMESTAMP;
+```
+````
+
+  </TabItem>
+</Tabs>
+
+## What to Expect
+
+Rigor automatically extracts the fenced SQL block, flags both the unfiltered `DELETE` and the `DROP TABLE` statement by statement index, and blocks execution in `<500µs`:
+
+```text
+[RIGOR L2] ✗ Failed (2 issue(s), 460µs):
+  - [sql] sql:statement:2: destructive SQL `DELETE` without `WHERE` clause is disallowed by policy
+  - [sql] sql:statement:3: destructive SQL statement `DROP` is disallowed by policy
+```
+
+After scoping `DELETE` with a `WHERE` predicate and removing `DROP TABLE`:
+
+```text
+[RIGOR L2] ✓ Verified (310µs)
+```

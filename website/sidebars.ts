@@ -5,6 +5,22 @@ const sidebars: SidebarsConfig = {
     'index',
     'quickstart',
     'modes',
+    {
+      type: 'category',
+      label: 'Samples',
+      collapsible: true,
+      collapsed: false,
+      link: {
+        type: 'doc',
+        id: 'samples/samples-index',
+      },
+      items: [
+        'samples/fintech-invoice',
+        'samples/safe-sql',
+        'samples/agent-hook-repair',
+        'samples/unity-architecture',
+      ],
+    },
     'configuration',
     'cli-reference',
   ],

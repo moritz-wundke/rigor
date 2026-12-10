@@ -18,7 +18,7 @@ Instead of hoping prompts like *"please output valid JSON and follow all rules"*
 ## Run Rigor in 5 Minutes
 
 > **Documentation:** **[https://moritz-wundke.github.io/rigor/](https://moritz-wundke.github.io/rigor/)**
-> - [Introduction](docs/index.md) · [5-Minute Quickstart](docs/quickstart.mdx) · [4 Ways to Run](docs/modes.md) · [Config & Validator Packs](docs/configuration.md) · [CLI & Wire Reference](docs/cli-reference.md)
+> - [Introduction](docs/index.md) · [5-Minute Quickstart](docs/quickstart.mdx) · [4 Ways to Run](docs/modes.md) · [Samples](docs/samples/index.md) · [Config & Validator Packs](docs/configuration.md) · [CLI & Wire Reference](docs/cli-reference.md)
 
 ### 1. Install `rigor`
 

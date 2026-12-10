@@ -83,10 +83,11 @@ function HeroSection(): React.ReactElement {
               </span>
             </Heading>
             <p className={styles.heroSubtitle}>
-              Rigor puts sub-millisecond deterministic validators—JSON Schema,
-              Tree-sitter AST, safe SQL, Rhai rules, build gates, and sandboxed
-              Wasm—directly inside your coding agents and LLM calls so broken
-              outputs self-heal before they ever leave the loop.
+              Rigor runs sub-millisecond deterministic gates directly inside your
+              coding agents and LLM calls—combining <strong>built-in rule packs</strong>{' '}
+              (code &amp; Unity architecture, security/PII, schemas, safe SQL) with{' '}
+              <strong>pluggable scripts, toolchains, and sandboxed Wasm validators</strong>{' '}
+              so broken outputs self-heal before they ever leave the loop.
             </p>
 
             <div className={styles.ctaRow}>
@@ -111,7 +112,7 @@ function HeroSection(): React.ReactElement {
               <div className={styles.statDivider} />
               <div className={styles.statItem}>
                 <strong>&lt;1 ms</strong>
-                <span>Native AST, Schema &amp; SQL checks</span>
+                <span>Built-in packs &amp; Wasm plugins</span>
               </div>
               <div className={styles.statDivider} />
               <div className={styles.statItem}>
@@ -162,10 +163,10 @@ const FEATURES: FeatureItem[] = [
       'Stop paying thousands of tokens on every turn for CLAUDE.md rules models still ignore. Rules cost 0 prompt tokens until a chronic blind spot (>=40% fail rate) triggers a ~35-token hint that decays back to 0 once fixed.',
   },
   {
-    badge: '<1ms Native Rust',
-    title: 'Deterministic AST, Schema, SQL & Wasm Packs',
+    badge: 'Pluggable Rule Engine',
+    title: 'Built-In Domain Packs & Custom Wasm Plugins',
     description:
-      'Enforce JSON Schema, Tree-sitter syntax & architecture queries (Rust, TypeScript, Python, C#), sqlparser destructive-SQL guards, Rhai invariants, secret/PII scans, Unity .asmdef DAGs, and Wasm plugins.',
+      'Ship immediately with built-in packs—multi-language AST & architecture rules, Unity hot-loop & .asmdef gates, secret/PII scanners, safe SQL, and JSON Schema—then extend to any domain via Rhai scripts, CLI toolchains, or sandboxed WebAssembly plugins.',
   },
   {
     badge: '4 Drop-In Surfaces',

@@ -1,0 +1,85 @@
+---
+id: agent-hook-repair
+title: Agent Hook Self-Repair & DPO Capture
+sidebar_label: Agent Hook Self-Repair
+sidebar_position: 4
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Agent Hook Self-Repair & DPO Capture
+
+## Preamble
+
+| Surface | Level | Active Validators | API Key Required |
+| :--- | :--- | :--- | :--- |
+| `rigor hook` (Claude Code, Cursor, Codex, Gemini) | `L2` | `ast` (Tree-sitter Rust) | No |
+
+Intercepts file edits made by an AI coding agent (`PostToolUse`), blocks malformed syntax in `<1ms` with exit code `2`, feeds line-and-column diagnostics back to the agent, and automatically records a verified `(rejected, chosen)` training pair in `.rigor/telemetry.db` once the agent repairs the file.
+
+## Why
+
+Without a `PostToolUse` AST gate, coding agents often stack multiple edits on top of a broken brace or missing token before running a slow full-workspace `cargo build` minutes later. Catching the error on the exact edit turn saves tool-call round-trips—and turns every agent mistake into fine-tuning data (`rigor export-dataset`).
+
+## Usage
+
+Initialize a Rust workspace and install agent hooks (or simulate the hook payload directly from your shell):
+
+```bash
+mkdir -p /tmp/rigor-hook-demo && cd /tmp/rigor-hook-demo
+rigor init --preset rust
+rigor install --claude
+
+# Simulate Claude Code's PostToolUse event on src/pricing.rs:
+echo '{"session_id":"s1","tool_name":"Write","tool_input":{"file_path":"src/pricing.rs"}}' \
+  | rigor hook --agent claude post-tool
+```
+
+## Input / Output
+
+<Tabs>
+  <TabItem value="rejected" label="Rejected Edit (src/pricing.rs — Attempt 1)" default>
+
+```rust
+// Missing closing `)` in parameter list
+pub fn apply_discount(subtotal: f64, rate: f64 -> f64 {
+    subtotal * (1.0 - rate)
+}
+```
+
+  </TabItem>
+  <TabItem value="verified" label="Verified Repair (src/pricing.rs — Attempt 2)">
+
+```rust
+pub fn apply_discount(subtotal: f64, rate: f64) -> f64 {
+    subtotal * (1.0 - rate)
+}
+```
+
+  </TabItem>
+</Tabs>
+
+## What to Expect
+
+**Attempt 1 (Broken edit):** `rigor hook` exits with status `2`—Claude Code and Cursor treat exit `2` as a blocking guardrail and inject `stderr` straight into the agent's next reasoning step:
+
+```text
+RIGOR VALIDATION FAILED (2 issue(s)) [level=L2, attempt=1/3]:
+- [ast] src/pricing.rs:2:48: syntax error near `-> f64`
+- [ast] src/pricing.rs:2:55: missing syntax token `)` near `{`
+(exit code: 2)
+```
+
+**Attempt 2 (Agent fixes the signature):** `rigor hook` exits `0` and pairs Attempt 1 (`rejected`) with Attempt 2 (`chosen`):
+
+```text
+(exit code: 0)
+
+$ rigor stats
+Rule ID              Checks Failures  Fail Rate  STATUS
+------------------------------------------------------------------
+ast                       1        1     100.0%  [LAZY GATE]
+
+Verified DPO/SFT repair pairs: 1
+```

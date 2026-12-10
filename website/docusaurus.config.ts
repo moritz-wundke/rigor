@@ -85,6 +85,11 @@ const config: Config = {
           label: 'Docs',
         },
         {
+          to: '/docs/samples',
+          label: 'Samples',
+          position: 'left',
+        },
+        {
           to: '/docs/cli-reference',
           label: 'CLI',
           position: 'left',
@@ -116,6 +121,7 @@ const config: Config = {
             {label: 'Introduction', to: '/docs'},
             {label: '5-Minute Quickstart', to: '/docs/quickstart'},
             {label: '4 Ways to Run', to: '/docs/modes'},
+            {label: 'Samples', to: '/docs/samples'},
           ],
         },
         {
@@ -133,7 +139,7 @@ const config: Config = {
           ],
         },
       ],
-      copyright: `MIT License · Rigor Process-in-the-Loop Verification Engine`,
+      copyright: `Copyright © ${new Date().getFullYear()} Moritz Wundke · Released under the MIT License`,
     },
     prism: {
       theme: prismThemes.github,

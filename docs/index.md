@@ -10,7 +10,7 @@ sidebar_position: 1
 
 **Process-in-the-Loop (PITL) deterministic verification engine, OpenAI/Anthropic Hold-and-Verify proxy, MCP server, and cross-agent lifecycle hook runner.**
 
-Instead of hoping prompts like *"please output valid JSON and follow all rules"* stick across long sessions, Rigor puts sub-millisecond deterministic validators **inside** the execution loop (`Generate → Validate → Decide → Repair`), catching schema violations, syntax errors, destructive SQL, business-rule invariants, leaked secrets, architectural violations, build/test failures, and sandboxed WebAssembly checks before responses or file edits leave the loop.
+Instead of hoping prompts like *"please output valid JSON and follow all architectural rules"* stick across long sessions, Rigor puts sub-millisecond deterministic gates **inside** the execution loop (`Generate → Validate → Decide → Repair`). Start out of the box with **built-in validator packs** (multi-language AST & architecture, Unity C# / `.asmdef` gates, secret & PII scanning, safe SQL, JSON Schema) and extend to any domain with **pluggable Rhai invariants, CLI build/test commands, and sandboxed WebAssembly plugins**.
 
 :::tip Ready to try it hands-on?
 Jump straight to the **[5-Minute Quickstart](./quickstart.mdx)** to install `rigor`, wire up your coding agents, and run your first `<1ms` deterministic checks.
@@ -109,5 +109,6 @@ Sample `--mock` benchmark output (`6` tasks × `4` arms = `24` runs):
 
 1. **[Run Rigor in 5 Minutes](./quickstart.mdx)** — Install `rigor`, scaffold a workspace, hook your coding agents, and run offline + closed-loop checks end to end.
 2. **[4 Ways to Run Rigor](./modes.md)** — Copy-paste setups for Agent Hooks, the Hold-and-Verify HTTP/SSE Proxy, MCP Server, and CI / Stage Choreography.
-3. **[Configuration & Validator Packs](./configuration.md)** — Configure `rigor.toml`, built-in packs (`security-all`, `unity-architecture`, `sql-safe`), Wasm rules, and adaptive hints.
-4. **[CLI & Wire Protocol Reference](./cli-reference.md)** — Full subcommand, flag, prompt-directive, and HTTP header reference.
+3. **[Samples](./samples/index.md)** — Concise end-to-end recipes (Fintech Rhai invariants, Safe SQL migrations, Agent Hook self-repair, Unity architecture gates).
+4. **[Configuration & Validator Packs](./configuration.md)** — Configure `rigor.toml`, built-in packs (`security-all`, `unity-architecture`, `sql-safe`), Wasm rules, and adaptive hints.
+5. **[CLI & Wire Protocol Reference](./cli-reference.md)** — Full subcommand, flag, prompt-directive, and HTTP header reference.

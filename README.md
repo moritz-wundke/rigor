@@ -39,7 +39,7 @@ rigor init --preset auto
 # Presets: auto | generic | json | rust | python | typescript | sql | fintech | unity
 ```
 
-This creates `rigor.toml` and `schemas/output.schema.json`. Reference configuration and schema examples live in [examples/rigor.toml](examples/rigor.toml) and [examples/invoice.schema.json](examples/invoice.schema.json).
+This creates `rigor.toml` and `schemas/output.schema.json`. Reference configuration, schema, and runnable custom plugin pack examples live in [examples/rigor.toml](examples/rigor.toml), [examples/invoice.schema.json](examples/invoice.schema.json), and [examples/k8s-pack-plugin/](examples/k8s-pack-plugin/).
 
 ### 3. Install Cross-Agent Hooks, Skills, Rules & MCP
 
@@ -133,7 +133,7 @@ Rigor **never** logs or writes API keys or auth headers to `stdout`, `stderr`, a
 | `rigor hook [--agent auto\|claude\|codex\|cursor\|gemini] <pre-tool\|post-tool\|stop\|user-prompt>` | Cross-agent lifecycle hook handler with session infinite-loop guard |
 | `rigor install [--all] [--claude] [--codex] [--cursor] [--gemini] [--mcp] [--global] [--dry-run]` | Non-destructively install skills, rules, hooks, and MCP entries |
 | `rigor uninstall [--all] [--claude] [--codex] [--cursor] [--gemini] [--mcp] [--global] [--dry-run]` | Non-destructively remove Rigor skills, rules, hooks, and MCP entries |
-| `rigor packs [--json]` | List core validators, built-in packs, custom Wasm plugins, and active levels |
+| `rigor packs [list\|build\|inspect] [--json]` | List, compile (`pack.toml` -> `.wasm`), or inspect validator packs and custom Wasm plugins |
 | `rigor stage <status\|run\|reset>` | Inspect, execute, or reset multi-stage deterministic choreography (`[[stages]]`) |
 | `rigor stats [--json]` | Show rolling per-rule failure stats, active adaptive hints, and repair trace count |
 | `rigor export-dataset [--format dpo\|sft] --output <PATH> [--rule <FILTER>]` | Export captured repair pairs to DPO or SFT JSONL |

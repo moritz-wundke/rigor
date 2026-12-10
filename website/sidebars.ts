@@ -19,6 +19,7 @@ const sidebars: SidebarsConfig = {
         'samples/safe-sql',
         'samples/agent-hook-repair',
         'samples/unity-architecture',
+        'samples/custom-pack-plugin',
       ],
     },
     'configuration',

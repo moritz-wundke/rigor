@@ -104,11 +104,16 @@ pub fn evaluate_manifest(
         if !path_matches_glob(input.file_path.as_deref(), &rule.path_glob) {
             continue;
         }
-        if let Some(detail) = evaluate_single_rule(rule, input) {
+        if let Some((detail, match_line)) = evaluate_single_rule(rule, input) {
+            let path = match (&input.file_path, match_line) {
+                (Some(fp), Some(line)) => Some(format!("{fp}:{line}")),
+                (Some(fp), None) => Some(fp.clone()),
+                (None, _) => None,
+            };
             issues.push(GuestValidationIssue {
                 validator: manifest.pack_name.clone(),
                 rule_id: Some(rule.id.clone()),
-                path: input.file_path.clone(),
+                path,
                 message: detail,
                 remediation_hint: rule.remediation_hint.clone(),
                 fatal: rule.fatal,
@@ -124,22 +129,99 @@ pub fn evaluate_manifest(
     }
 }
 
-fn evaluate_single_rule(rule: &PackRule, input: &GuestValidationInput) -> Option<String> {
+/// Validates a [`RulePackManifest`] at build time, catching empty identifiers, duplicate rule IDs,
+/// invalid regular expressions, and Rhai syntax errors before emitting a `.wasm` pack.
+pub fn validate_manifest(manifest: &RulePackManifest) -> Result<(), String> {
+    if manifest.pack_name.trim().is_empty() {
+        return Err("pack_name must not be empty".to_string());
+    }
+    if manifest.rules.is_empty() {
+        return Err(format!(
+            "pack `{}` must define at least one rule",
+            manifest.pack_name
+        ));
+    }
+
+    let rhai_engine = Engine::new();
+    let mut seen_ids = std::collections::BTreeSet::new();
+    for rule in &manifest.rules {
+        let id = rule.id.trim();
+        if id.is_empty() {
+            return Err("rule `id` must not be empty".to_string());
+        }
+        if !seen_ids.insert(id.to_string()) {
+            return Err(format!("duplicate rule id `{id}` in pack manifest"));
+        }
+        if rule.message.trim().is_empty() {
+            return Err(format!("rule `{id}` must provide a non-empty `message`"));
+        }
+        match &rule.evaluator {
+            RuleEvaluator::ContainsDeny { needle } => {
+                if needle.is_empty() {
+                    return Err(format!(
+                        "rule `{id}` (`contains_deny`) must have a non-empty `needle`"
+                    ));
+                }
+            }
+            RuleEvaluator::RegexDeny { pattern } => {
+                if pattern.is_empty() {
+                    return Err(format!(
+                        "rule `{id}` (`regex_deny`) must have a non-empty `pattern`"
+                    ));
+                }
+                Regex::new(pattern)
+                    .map_err(|e| format!("rule `{id}` has invalid regex `{pattern}`: {e}"))?;
+            }
+            RuleEvaluator::Rhai { script } => {
+                if script.trim().is_empty() {
+                    return Err(format!(
+                        "rule `{id}` (`rhai`) must have a non-empty `script`"
+                    ));
+                }
+                rhai_engine
+                    .compile(script)
+                    .map_err(|e| format!("rule `{id}` has invalid Rhai script: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn line_number_at(text: &str, byte_offset: usize) -> usize {
+    let clamped = byte_offset.min(text.len());
+    1 + text.as_bytes()[..clamped]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+}
+
+fn evaluate_single_rule(
+    rule: &PackRule,
+    input: &GuestValidationInput,
+) -> Option<(String, Option<usize>)> {
     match &rule.evaluator {
         RuleEvaluator::ContainsDeny { needle } => {
-            if !needle.is_empty() && input.candidate.contains(needle) {
-                Some(rule.message.clone())
+            if !needle.is_empty() {
+                input.candidate.find(needle).map(|idx| {
+                    (
+                        rule.message.clone(),
+                        Some(line_number_at(&input.candidate, idx)),
+                    )
+                })
             } else {
                 None
             }
         }
         RuleEvaluator::RegexDeny { pattern } => match Regex::new(pattern) {
-            Ok(re) => re
-                .find(&input.candidate)
-                .map(|m| format!("{} (matched `{}`)", rule.message, m.as_str())),
-            Err(err) => Some(format!("invalid rule regex `{pattern}`: {err}")),
+            Ok(re) => re.find(&input.candidate).map(|m| {
+                (
+                    format!("{} (matched `{}`)", rule.message, m.as_str().trim()),
+                    Some(line_number_at(&input.candidate, m.start())),
+                )
+            }),
+            Err(err) => Some((format!("invalid rule regex `{pattern}`: {err}"), None)),
         },
-        RuleEvaluator::Rhai { script } => evaluate_rhai(rule, script, input),
+        RuleEvaluator::Rhai { script } => evaluate_rhai(rule, script, input).map(|msg| (msg, None)),
     }
 }
 
@@ -159,6 +241,15 @@ fn evaluate_rhai(rule: &PackRule, script: &str, input: &GuestValidationInput) ->
         "language",
         input.language.as_deref().unwrap_or("").to_string(),
     );
+
+    let cfg_value = if input.config.is_null() {
+        serde_json::json!({})
+    } else {
+        input.config.clone()
+    };
+    if let Ok(cfg_dyn) = rhai::serde::to_dynamic(&cfg_value) {
+        scope.push("config", cfg_dyn);
+    }
 
     if let Ok(parsed_json) = serde_json::from_str::<serde_json::Value>(&input.candidate) {
         if let Ok(dyn_val) = rhai::serde::to_dynamic(&parsed_json) {
@@ -188,7 +279,8 @@ fn evaluate_rhai(rule: &PackRule, script: &str, input: &GuestValidationInput) ->
     }
 }
 
-/// Matches an optional path against a simple glob (`*`, `**`, `*.ext`, `dir/*.ext`).
+/// Matches an optional path against a simple glob (`*`, `**`, `*.ext`, `dir/*.ext`,
+/// comma-separated patterns, or `{ext1,ext2}` alternatives).
 pub fn path_matches_glob(path: Option<&str>, glob: &str) -> bool {
     let g = glob.trim();
     if g.is_empty() || g == "*" || g == "**/*" {
@@ -198,9 +290,41 @@ pub fn path_matches_glob(path: Option<&str>, glob: &str) -> bool {
         return true;
     };
 
+    let patterns = expand_glob_alternatives(g);
+    if patterns.len() > 1 {
+        return patterns
+            .iter()
+            .any(|alt| path_matches_single_glob(raw_path, alt));
+    }
+    path_matches_single_glob(raw_path, g)
+}
+
+fn expand_glob_alternatives(glob: &str) -> Vec<String> {
+    if let (Some(open), Some(close)) = (glob.find('{'), glob.find('}')) {
+        if open < close {
+            let prefix = &glob[..open];
+            let suffix = &glob[close + 1..];
+            return glob[open + 1..close]
+                .split(',')
+                .map(|part| format!("{prefix}{}{suffix}", part.trim()))
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+    }
+    if glob.contains(',') {
+        return glob
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    vec![glob.to_string()]
+}
+
+fn path_matches_single_glob(raw_path: &str, g: &str) -> bool {
     let norm_path = raw_path.replace('\\', "/");
     let norm_path = norm_path.strip_prefix("./").unwrap_or(&norm_path);
-    let norm_glob = g.replace('\\', "/");
+    let norm_glob = g.trim().replace('\\', "/");
     let norm_glob = norm_glob.strip_prefix("./").unwrap_or(&norm_glob);
 
     if let Some(ext_glob) = norm_glob.strip_prefix("*.") {
@@ -414,5 +538,97 @@ mod tests {
         );
         assert!(ok.passed);
         assert!(ok.issues.is_empty());
+    }
+
+    #[test]
+    fn evaluates_rhai_config_brace_globs_line_numbers_and_manifest_validation() {
+        assert!(path_matches_glob(
+            Some("k8s/deployment.yaml"),
+            "*.{yaml,yml}"
+        ));
+        assert!(path_matches_glob(Some("k8s/service.yml"), "*.{yaml,yml}"));
+        assert!(!path_matches_glob(Some("src/main.rs"), "*.{yaml,yml}"));
+
+        let manifest = RulePackManifest {
+            pack_name: "k8s_guard".to_string(),
+            pack_version: "0.1.0".to_string(),
+            rules: vec![
+                PackRule {
+                    id: "K8S_NO_LATEST".to_string(),
+                    path_glob: "*.{yaml,yml}".to_string(),
+                    evaluator: RuleEvaluator::RegexDeny {
+                        pattern: r"image:\s*[^\s#]+:latest\b".to_string(),
+                    },
+                    message: "Unpinned :latest tag is disallowed".to_string(),
+                    remediation_hint: Some("Pin an immutable version tag".to_string()),
+                    fatal: true,
+                },
+                PackRule {
+                    id: "K8S_REGISTRY".to_string(),
+                    path_glob: "*.{yaml,yml}".to_string(),
+                    evaluator: RuleEvaluator::Rhai {
+                        script: r#"
+                            let prefix = if "allowed_registry" in config { config.allowed_registry } else { "" };
+                            if prefix != "" && !candidate.contains(prefix) {
+                                return `image must use registry ${prefix}`;
+                            }
+                            true
+                        "#
+                        .to_string(),
+                    },
+                    message: "Disallowed container registry".to_string(),
+                    remediation_hint: None,
+                    fatal: true,
+                },
+            ],
+        };
+
+        assert!(validate_manifest(&manifest).is_ok());
+
+        // Line 3 matches `:latest`, and `config.allowed_registry` triggers custom message
+        let out = evaluate_manifest(
+            &manifest,
+            &GuestValidationInput {
+                candidate: "apiVersion: v1\nkind: Pod\nimage: nginx:latest\n".to_string(),
+                file_path: Some("k8s/pod.yaml".to_string()),
+                language: Some("yaml".to_string()),
+                config: serde_json::json!({ "allowed_registry": "ghcr.io/acme/" }),
+            },
+        );
+        assert!(!out.passed);
+        assert_eq!(out.issues.len(), 2);
+        assert_eq!(out.issues[0].path.as_deref(), Some("k8s/pod.yaml:3"));
+        assert!(out.issues[1]
+            .message
+            .contains("image must use registry ghcr.io/acme/"));
+
+        // Null config defaults cleanly to an empty map `{}` without Rhai runtime error
+        let out_null_cfg = evaluate_manifest(
+            &manifest,
+            &GuestValidationInput {
+                candidate: "apiVersion: v1\nkind: Pod\nimage: nginx:1.27.0\n".to_string(),
+                file_path: Some("k8s/pod.yaml".to_string()),
+                language: Some("yaml".to_string()),
+                config: serde_json::Value::Null,
+            },
+        );
+        assert!(out_null_cfg.passed);
+
+        // Invalid regex is caught by validate_manifest
+        let bad_manifest = RulePackManifest {
+            pack_name: "bad".to_string(),
+            pack_version: "0.1.0".to_string(),
+            rules: vec![PackRule {
+                id: "BAD_RE".to_string(),
+                path_glob: "*".to_string(),
+                evaluator: RuleEvaluator::RegexDeny {
+                    pattern: "[unclosed".to_string(),
+                },
+                message: "bad".to_string(),
+                remediation_hint: None,
+                fatal: true,
+            }],
+        };
+        assert!(validate_manifest(&bad_manifest).is_err());
     }
 }

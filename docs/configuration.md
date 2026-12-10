@@ -114,16 +114,25 @@ Drop any pack ID directly into `validators = [...]` under `[levels.L1]`–`[leve
 
 ### Custom Sandboxed Wasm Validators
 
-Attach any [Extism](https://extism.org)-compatible `.wasm` validator (or synthesize one from your own repair history via `rigor distill`):
+Build a portable `.wasm` pack directly from a declarative `pack.toml` / `pack.json` manifest (`rigor packs build`), attach any [Extism](https://extism.org)-compatible `.wasm` validator, or synthesize one from your own repair history (`rigor distill`):
 
-```toml
-[validators.custom_rules]
-wasm = "./.rigor/packs/custom-invariants.wasm"
-max_fuel = 1000000
-timeout_ms = 500
+```bash
+rigor packs build pack.toml --out packs/k8s-guard.wasm
+rigor packs inspect packs/k8s-guard.wasm
 ```
 
-Wasm validators run inside Wasmtime with network and filesystem access disabled by default.
+```toml
+[levels.L2]
+validators = ["k8s_guard", "secrets-scan"]
+
+[validators.k8s_guard]
+wasm = "./packs/k8s-guard.wasm"
+max_fuel = 1000000
+timeout_ms = 500
+config = { allowed_registry = "ghcr.io/acme/" }
+```
+
+Wasm validators run inside Wasmtime with network and filesystem access disabled by default. See the runnable **[Custom Wasm Pack Plugin](./samples/custom-pack-plugin.mdx)** sample (`examples/k8s-pack-plugin/`).
 
 ---
 

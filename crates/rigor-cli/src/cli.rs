@@ -119,7 +119,7 @@ pub enum Commands {
     /// Execute and inspect multi-stage deterministic choreography (`[[stages]]`)
     Stage(StageArgs),
 
-    /// List built-in validator packs, core validators, and active strictness levels
+    /// List, build, or inspect validator packs and custom Wasm plugins
     Packs(PacksArgs),
 }
 
@@ -359,7 +359,40 @@ pub struct StageRunArgs {
 
 #[derive(Debug, Args)]
 pub struct PacksArgs {
-    /// Emit machine-readable JSON pack catalog
-    #[arg(long)]
+    /// Emit machine-readable JSON output
+    #[arg(long, global = true)]
     pub json: bool,
+
+    #[command(subcommand)]
+    pub action: Option<PacksCommands>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PacksCommands {
+    /// List core validators, built-in packs, custom Wasm plugins, and active levels
+    List,
+    /// Compile a declarative rule-pack manifest (.toml or .json) into a portable .wasm plugin
+    Build(PacksBuildArgs),
+    /// Inspect an emitted or custom .wasm validator plugin pack
+    Inspect(PacksInspectArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PacksBuildArgs {
+    /// Path to the declarative pack manifest (.toml or .json)
+    pub manifest: PathBuf,
+
+    /// Output path for the compiled .wasm plugin (defaults to .rigor/packs/<pack_name>.wasm)
+    #[arg(short, long)]
+    pub out: Option<PathBuf>,
+
+    /// Optional compiled Extism guest .wasm template to bundle the manifest into
+    #[arg(long)]
+    pub base_wasm: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct PacksInspectArgs {
+    /// Path to the .wasm validator pack to inspect
+    pub wasm: PathBuf,
 }

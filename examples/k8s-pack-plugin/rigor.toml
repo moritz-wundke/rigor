@@ -1,0 +1,18 @@
+# Workspace configuration activating the `k8s_guard` WebAssembly plugin pack
+# alongside the built-in `secrets-scan` pack.
+
+[default]
+level = "L2"
+fail_mode = "closed"
+
+[levels.L2]
+max_retries = 3
+validators = ["k8s_guard", "secrets-scan"]
+
+[validators.k8s_guard]
+wasm = "./packs/k8s-guard.wasm"
+max_fuel = 1000000
+timeout_ms = 500
+# Team-specific settings injected into the plugin's `config` object at runtime
+# without rebuilding `k8s-guard.wasm`:
+config = { allowed_registry = "ghcr.io/acme/" }

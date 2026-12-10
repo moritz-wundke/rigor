@@ -82,7 +82,11 @@ async fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
 }
 
 fn init_tracing(verbose: bool) {
-    let default_level = if verbose { "debug" } else { "warn" };
+    let default_level = if verbose {
+        "debug"
+    } else {
+        "warn,wasmtime_internal_cache=error"
+    };
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
 

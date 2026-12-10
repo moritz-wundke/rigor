@@ -30,7 +30,7 @@ const SKIPPED_DIRS: &[&str] = &[
 ];
 
 const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "rs", "py", "ts", "tsx", "cs", "sql", "json", "jsonc", "asmdef",
+    "rs", "py", "ts", "tsx", "cs", "sql", "json", "jsonc", "asmdef", "yaml", "yml",
 ];
 
 struct TargetPayload {

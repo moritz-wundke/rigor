@@ -1,0 +1,92 @@
+# Declarative source manifest for the `k8s_guard` Rigor plugin pack.
+# Compile into a portable WebAssembly plugin with:
+#   rigor packs build pack.toml --out packs/k8s-guard.wasm
+
+pack_name = "k8s_guard"
+pack_version = "1.0.0"
+
+[[rules]]
+id = "K8S_NO_LATEST_TAG"
+path_glob = "*.{yaml,yml}"
+message = "unpinned `:latest` container image tag is disallowed in production"
+remediation_hint = "Pin an immutable semantic version tag (e.g. `:1.14.2`) or `@sha256` digest"
+fatal = true
+evaluator = { kind = "regex_deny", pattern = '''(?m)^\s*(?:-\s*)?image:\s*['"]?[^\s#'"]+:latest['"]?\s*(?:#.*)?$''' }
+
+[[rules]]
+id = "K8S_NO_PRIVILEGED"
+path_glob = "*.{yaml,yml}"
+message = "privileged container or host-namespace sharing is disallowed"
+remediation_hint = "Remove `privileged: true` / `hostNetwork: true` and set `runAsNonRoot: true`"
+fatal = true
+evaluator = { kind = "regex_deny", pattern = '(?m)^\s*(?:privileged|hostNetwork|hostPID|hostIPC):\s*true\b' }
+
+[[rules]]
+id = "K8S_APPROVED_REGISTRY"
+path_glob = "*.{yaml,yml}"
+message = "container image must come from an approved container registry"
+remediation_hint = "Pull container images exclusively from `[validators.k8s_guard].config.allowed_registry`"
+fatal = true
+[rules.evaluator]
+kind = "rhai"
+script = '''
+let prefix = if "allowed_registry" in config { config.allowed_registry } else { "" };
+if prefix != "" {
+    for line in candidate.split("\n") {
+        line.trim();
+        if line.starts_with("#") {
+            continue;
+        }
+        let raw_img = if line.starts_with("image:") {
+            line.sub_string(6)
+        } else if line.starts_with("- image:") {
+            line.sub_string(8)
+        } else {
+            ""
+        };
+        raw_img.trim();
+        if raw_img != "" {
+            let clean = raw_img.split("#")[0];
+            clean.trim();
+            clean.replace("\"", "");
+            clean.replace("'", "");
+            if !clean.starts_with(prefix) {
+                return "container image `" + clean + "` must come from approved registry `" + prefix + "`";
+            }
+        }
+    }
+}
+true
+'''
+
+[[rules]]
+id = "K8S_REQUIRE_RESOURCE_LIMITS"
+path_glob = "*.{yaml,yml}"
+message = "Kubernetes workload must declare explicit CPU and memory `resources.limits`"
+remediation_hint = "Add `resources.limits.cpu` and `resources.limits.memory` to every container spec"
+fatal = true
+[rules.evaluator]
+kind = "rhai"
+script = '''
+let is_workload = false;
+for line in candidate.split("\n") {
+    line.trim();
+    if line == "kind: Deployment"
+        || line == "kind: StatefulSet"
+        || line == "kind: DaemonSet"
+        || line == "kind: Job"
+        || line == "kind: CronJob" {
+        is_workload = true;
+    }
+}
+if is_workload {
+    let has_limits = candidate.contains("resources:")
+        && candidate.contains("limits:")
+        && candidate.contains("cpu:")
+        && candidate.contains("memory:");
+    if !has_limits {
+        return "Kubernetes workload is missing explicit CPU and memory `resources.limits`";
+    }
+}
+true
+'''

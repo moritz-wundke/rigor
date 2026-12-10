@@ -802,3 +802,122 @@ wasm = ".rigor/packs/custom.wasm"
     assert_eq!(unconfigured["kind"], "custom");
     assert!(unconfigured["active_levels"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn example_k8s_pack_plugin_works_out_of_the_box_and_matches_pack_toml() {
+    let example_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/k8s-pack-plugin")
+        .canonicalize()
+        .expect("examples/k8s-pack-plugin directory must exist");
+
+    // 1. `rigor packs --json` lists `k8s_guard` as an active `custom-wasm` pack on L2
+    let packs_out = Command::new(rigor_bin())
+        .current_dir(&example_dir)
+        .args(["packs", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        packs_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&packs_out.stderr)
+    );
+    let packs_json: Value = serde_json::from_slice(&packs_out.stdout).unwrap();
+    let k8s_row = packs_json["validators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "k8s_guard")
+        .expect("k8s_guard custom-wasm pack must be registered");
+    assert_eq!(k8s_row["kind"], "custom-wasm");
+    assert!(k8s_row["active_levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l == "L2"));
+
+    // 2. `rigor packs inspect` reads the committed .wasm plugin out of the box
+    let inspect_out = Command::new(rigor_bin())
+        .current_dir(&example_dir)
+        .args(["packs", "inspect", "packs/k8s-guard.wasm", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        inspect_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&inspect_out.stderr)
+    );
+    let inspect_json: Value = serde_json::from_slice(&inspect_out.stdout).unwrap();
+    assert_eq!(inspect_json["mode"], "rule-manifest");
+    assert_eq!(inspect_json["manifest"]["pack_name"], "k8s_guard");
+    assert_eq!(
+        inspect_json["manifest"]["rules"].as_array().unwrap().len(),
+        4
+    );
+    let committed_sha = inspect_json["sha256"].as_str().unwrap().to_string();
+
+    // 3. Rebuilding `pack.toml` with `rigor packs build` reproduces the exact committed SHA-256
+    let tmp = TempDir::new().unwrap();
+    let rebuilt_wasm = tmp.path().join("k8s-guard.wasm");
+    let build_out = Command::new(rigor_bin())
+        .current_dir(&example_dir)
+        .args([
+            "packs",
+            "build",
+            "pack.toml",
+            "--out",
+            rebuilt_wasm.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    let build_json: Value = serde_json::from_slice(&build_out.stdout).unwrap();
+    assert_eq!(
+        build_json["sha256"].as_str().unwrap(),
+        committed_sha,
+        "packs/k8s-guard.wasm is out of sync with pack.toml; re-run `rigor packs build pack.toml --out packs/k8s-guard.wasm`"
+    );
+
+    // 4. `rigor validate k8s/rejected-deployment.yaml` catches all 4 policy violations
+    let bad_out = Command::new(rigor_bin())
+        .current_dir(&example_dir)
+        .args(["validate", "k8s/rejected-deployment.yaml", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_out.status.code(), Some(1));
+    let bad_json: Value = serde_json::from_slice(&bad_out.stdout).unwrap();
+    assert_eq!(bad_json["passed"], false);
+    let issues = bad_json["issues"].as_array().unwrap();
+    assert_eq!(issues.len(), 4, "issues: {issues:?}");
+    for expected_id in [
+        "K8S_NO_LATEST_TAG",
+        "K8S_NO_PRIVILEGED",
+        "K8S_APPROVED_REGISTRY",
+        "K8S_REQUIRE_RESOURCE_LIMITS",
+    ] {
+        assert!(
+            issues.iter().any(|i| i["rule_id"] == expected_id),
+            "expected rule_id `{expected_id}` in issues: {issues:?}"
+        );
+    }
+
+    // 5. `rigor validate k8s/verified-deployment.yaml` passes cleanly
+    let ok_out = Command::new(rigor_bin())
+        .current_dir(&example_dir)
+        .args(["validate", "k8s/verified-deployment.yaml", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ok_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    let ok_json: Value = serde_json::from_slice(&ok_out.stdout).unwrap();
+    assert_eq!(ok_json["passed"], true);
+    assert!(ok_json["issues"].as_array().unwrap().is_empty());
+}

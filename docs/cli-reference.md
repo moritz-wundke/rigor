@@ -32,7 +32,9 @@ Accepted before any subcommand:
 | `rigor hook [--agent auto\|claude\|codex\|cursor\|gemini] <pre-tool\|post-tool\|stop\|user-prompt>` | Handle agent lifecycle events with session retry tracking. |
 | `rigor install [--all] [--claude] [--codex] [--cursor] [--gemini] [--mcp] [--global] [--dry-run]` | Non-destructively install agent hooks, skills, rules, and MCP configs. |
 | `rigor uninstall [--all] [--claude] [--codex] [--cursor] [--gemini] [--mcp] [--global] [--dry-run]` | Non-destructively remove Rigor hooks, skills, rules, and MCP entries. |
-| `rigor packs [--json]` | List all core validators, built-in packs, custom Wasm plugins, and active levels. |
+| `rigor packs [list] [--json]` | List all core validators, built-in packs, custom Wasm plugins, and active levels. |
+| `rigor packs build <MANIFEST> [--out <PATH>] [--base-wasm <PATH>] [--json]` | Compile a declarative `.toml` or `.json` rule-pack manifest into a portable `.wasm` plugin. |
+| `rigor packs inspect <WASM_PATH> [--json]` | Inspect the SHA-256 digest, runtime mode, and embedded rules inside a `.wasm` validator pack. |
 | `rigor stage <status\|run\|reset>` | Inspect, execute, or reset multi-stage deterministic choreography (`[[stages]]`). |
 | `rigor stats [--json]` | Display per-rule failure rates, adaptive hint status, and captured repair pair counts. |
 | `rigor export-dataset [--format dpo\|sft] --output <PATH> [--rule <FILTER>]` | Export verified self-healing traces to DPO or SFT JSONL. |

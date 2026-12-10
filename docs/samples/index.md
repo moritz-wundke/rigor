@@ -27,6 +27,7 @@ Every sample follows the same concise **5-part format** so you can scan or add n
 | **[Safe SQL Migration Guard](./safe-sql.mdx)** | CLI / MCP | `ast` (`sql-safe`) | `L2` | ~1 min |
 | **[Agent Hook Self-Repair & DPO Capture](./agent-hook-repair.mdx)** | Claude / Cursor Hook | `ast` (Tree-sitter Rust) | `L2` | ~2 min |
 | **[Unity Hot-Loop & Asmdef Gate](./unity-architecture.mdx)** | Agent Hook / CI | `unity-architecture`, `secrets-scan` | `L2` | ~2 min |
+| **[Custom Wasm Pack Plugin (K8s Guard)](./custom-pack-plugin.mdx)** | CLI / Agent Hook / Proxy | `k8s_guard` (`custom-wasm`), `secrets-scan` | `L2` | ~2 min |
 
 ---
 

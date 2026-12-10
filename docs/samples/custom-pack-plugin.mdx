@@ -1,0 +1,298 @@
+---
+id: custom-pack-plugin
+title: Custom Pack Plugin (Kubernetes Deployment Guard)
+sidebar_label: Custom Wasm Pack Plugin
+sidebar_position: 6
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Custom Pack Plugin (Kubernetes Deployment Guard)
+
+## Preamble
+
+| Surface | Level | Active Validators | API Key Required |
+| :--- | :--- | :--- | :--- |
+| `rigor validate` / `rigor hook` / `rigor proxy` | `L2` | `k8s_guard` (`custom-wasm`), `secrets-scan` | No |
+
+Packages organization-specific Kubernetes deployment policies—banning `:latest` tags, blocking `privileged` / `hostNetwork` pods, requiring CPU & memory `resources.limits`, and enforcing a team-configured container registry—into a single portable `.wasm` plugin (`packs/k8s-guard.wasm`) registered in `rigor.toml`.
+
+## Why
+
+Built-in packs cover language syntax, SQL safety, secrets/PII, and Unity architecture, while platform teams routinely need **custom domain guardrails** shared across dozens of repositories without duplicating long `CLAUDE.md` checklists or requiring every developer to install custom linters. Packaging rules into a sandboxed `.wasm` plugin lets platform teams distribute **one** deterministic binary (fuel-capped, timeout-bounded, zero network/filesystem access) that each service team parameterizes via `[validators.<name>].config` in `rigor.toml`.
+
+## Usage
+
+A complete, pre-built workspace ships in `examples/k8s-pack-plugin/` and runs **out of the box** with zero external toolchains:
+
+```bash
+cd examples/k8s-pack-plugin
+
+# 1. Verify `k8s_guard` is active as a `custom-wasm` pack on L2:
+rigor packs
+
+# 2. Inspect the rules embedded inside the .wasm plugin:
+rigor packs inspect packs/k8s-guard.wasm
+
+# 3. Validate the unsafe and hardened Kubernetes manifests:
+rigor validate k8s/rejected-deployment.yaml
+rigor validate k8s/verified-deployment.yaml
+```
+
+To author or customize a plugin pack, either compile a declarative `pack.toml` directly with `rigor packs build` (no Wasm cross-compiler needed) or build a native [Extism](https://extism.org) `.wasm` guest in Rust, Go, or TypeScript:
+
+<Tabs>
+  <TabItem value="rigor-toml" label="1. Register Plugin (rigor.toml)" default>
+
+```toml
+[default]
+level = "L2"
+fail_mode = "closed"
+
+[levels.L2]
+max_retries = 3
+validators = ["k8s_guard", "secrets-scan"]
+
+[validators.k8s_guard]
+wasm = "./packs/k8s-guard.wasm"
+max_fuel = 1000000
+timeout_ms = 500
+# Injected into the plugin's `config` map at runtime (no .wasm rebuild needed per team):
+config = { allowed_registry = "ghcr.io/acme/" }
+```
+
+  </TabItem>
+  <TabItem value="pack-toml" label="2a. Declarative Pack (pack.toml)">
+
+```toml
+# Compile with: rigor packs build pack.toml --out packs/k8s-guard.wasm
+pack_name = "k8s_guard"
+pack_version = "1.0.0"
+
+[[rules]]
+id = "K8S_NO_LATEST_TAG"
+path_glob = "*.{yaml,yml}"
+message = "unpinned `:latest` container image tag is disallowed in production"
+remediation_hint = "Pin an immutable semantic version tag (e.g. `:1.14.2`) or `@sha256` digest"
+fatal = true
+evaluator = { kind = "regex_deny", pattern = '''(?m)^\s*(?:-\s*)?image:\s*['"]?[^\s#'"]+:latest['"]?\s*(?:#.*)?$''' }
+
+[[rules]]
+id = "K8S_NO_PRIVILEGED"
+path_glob = "*.{yaml,yml}"
+message = "privileged container or host-namespace sharing is disallowed"
+remediation_hint = "Remove `privileged: true` / `hostNetwork: true` and set `runAsNonRoot: true`"
+fatal = true
+evaluator = { kind = "regex_deny", pattern = '(?m)^\s*(?:privileged|hostNetwork|hostPID|hostIPC):\s*true\b' }
+
+[[rules]]
+id = "K8S_APPROVED_REGISTRY"
+path_glob = "*.{yaml,yml}"
+message = "container image must come from an approved container registry"
+fatal = true
+[rules.evaluator]
+kind = "rhai"
+script = '''
+let prefix = if "allowed_registry" in config { config.allowed_registry } else { "" };
+if prefix != "" {
+    for line in candidate.split("\n") {
+        line.trim();
+        if line.starts_with("#") { continue; }
+        let raw_img = if line.starts_with("image:") { line.sub_string(6) }
+            else if line.starts_with("- image:") { line.sub_string(8) }
+            else { "" };
+        raw_img.trim();
+        if raw_img != "" {
+            let clean = raw_img.split("#")[0];
+            clean.trim();
+            clean.replace("\"", "");
+            clean.replace("'", "");
+            if !clean.starts_with(prefix) {
+                return "container image `" + clean + "` must come from approved registry `" + prefix + "`";
+            }
+        }
+    }
+}
+true
+'''
+
+[[rules]]
+id = "K8S_REQUIRE_RESOURCE_LIMITS"
+path_glob = "*.{yaml,yml}"
+message = "Kubernetes workload must declare explicit CPU and memory `resources.limits`"
+fatal = true
+[rules.evaluator]
+kind = "rhai"
+script = '''
+let is_workload = false;
+for line in candidate.split("\n") {
+    line.trim();
+    if line == "kind: Deployment" || line == "kind: StatefulSet"
+        || line == "kind: DaemonSet" || line == "kind: Job" || line == "kind: CronJob" {
+        is_workload = true;
+    }
+}
+if is_workload && !(candidate.contains("resources:") && candidate.contains("limits:")
+    && candidate.contains("cpu:") && candidate.contains("memory:")) {
+    return "Kubernetes workload is missing explicit CPU and memory `resources.limits`";
+}
+true
+'''
+```
+
+  </TabItem>
+  <TabItem value="extism-rust" label="2b. Full Extism Guest ABI (Rust)">
+
+```rust
+// Cargo.toml: crate-type = ["cdylib"], dependencies: extism-pdk = "1", serde, serde_json
+// Build with: cargo build --release --target wasm32-unknown-unknown
+use extism_pdk::{plugin_fn, FnResult};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+struct Input {
+    candidate: String,
+    file_path: Option<String>,
+    config: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct Issue {
+    rule_id: &'static str,
+    path: Option<String>,
+    message: String,
+    remediation_hint: &'static str,
+    fatal: bool,
+}
+
+#[plugin_fn]
+pub fn validate(input_json: String) -> FnResult<String> {
+    let input: Input = serde_json::from_str(&input_json)?;
+    let mut issues = Vec::new();
+    if input.candidate.contains(":latest") {
+        issues.push(Issue {
+            rule_id: "K8S_NO_LATEST_TAG",
+            path: input.file_path,
+            message: "unpinned `:latest` tag disallowed".into(),
+            remediation_hint: "Pin an explicit release tag",
+            fatal: true,
+        });
+    }
+    Ok(serde_json::to_string(&serde_json::json!({
+        "passed": issues.is_empty(),
+        "issues": issues,
+    }))?)
+}
+```
+
+  </TabItem>
+</Tabs>
+
+## Input / Output
+
+<Tabs>
+  <TabItem value="rejected" label="Rejected Input (k8s/rejected-deployment.yaml)" default>
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-api
+  namespace: payments
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: checkout-api
+  template:
+    metadata:
+      labels:
+        app: checkout-api
+    spec:
+      hostNetwork: true
+      containers:
+        - name: checkout-api
+          image: docker.io/library/checkout-api:latest
+          securityContext:
+            privileged: true
+          ports:
+            - containerPort: 8080
+```
+
+  </TabItem>
+  <TabItem value="verified" label="Verified Output (k8s/verified-deployment.yaml)">
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-api
+  namespace: payments
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: checkout-api
+  template:
+    metadata:
+      labels:
+        app: checkout-api
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: checkout-api
+          image: ghcr.io/acme/checkout-api:1.14.2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+```
+
+  </TabItem>
+</Tabs>
+
+## What to Expect
+
+`rigor packs` confirms `k8s_guard` is loaded as an active `custom-wasm` validator on `L2`:
+
+```text
+$ rigor packs
+ID                   Kind          Active Levels   DESCRIPTION
+----------------------------------------------------------------------------------------
+...
+secrets-scan         builtin-pack  L2              Regex + Shannon entropy scanner for API keys, JWTs, and private keys
+...
+k8s_guard            custom-wasm   L2              Custom Wasm validator (`./packs/k8s-guard.wasm`)
+```
+
+Validating `k8s/rejected-deployment.yaml` catches all 4 policy violations in a single pass—including line numbers and the team's `ghcr.io/acme/` registry requirement from `rigor.toml`:
+
+```text
+$ rigor validate k8s/rejected-deployment.yaml
+[RIGOR L2] ✗ Failed (4 issue(s), 440µs):
+  - [k8s_guard] k8s/rejected-deployment.yaml:19: unpinned `:latest` container image tag is disallowed in production (matched `image: docker.io/library/checkout-api:latest`)
+  - [k8s_guard] k8s/rejected-deployment.yaml:16: privileged container or host-namespace sharing is disallowed (matched `hostNetwork: true`)
+  - [k8s_guard] k8s/rejected-deployment.yaml: container image `docker.io/library/checkout-api:latest` must come from approved registry `ghcr.io/acme/`
+  - [k8s_guard] k8s/rejected-deployment.yaml: Kubernetes workload is missing explicit CPU and memory `resources.limits`
+```
+
+Validating the hardened `k8s/verified-deployment.yaml` passes cleanly:
+
+```text
+$ rigor validate k8s/verified-deployment.yaml
+[RIGOR L2] ✓ Verified (320µs)
+```

@@ -921,3 +921,67 @@ fn example_k8s_pack_plugin_works_out_of_the_box_and_matches_pack_toml() {
     assert_eq!(ok_json["passed"], true);
     assert!(ok_json["issues"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn cli_init_install_zero_flag_install_and_doctor_json() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+
+    // `rigor init --install` scaffolds rigor.toml, adds `.rigor/` to `.gitignore`,
+    // and auto-detects `.claude` + `.mcp.json`.
+    let init_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["init", "--preset", "json", "--install"])
+        .output()
+        .unwrap();
+    assert!(
+        init_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    let init_stderr = String::from_utf8_lossy(&init_out.stderr);
+    assert!(init_stderr.contains("Next steps:"));
+    assert!(dir.path().join("rigor.toml").is_file());
+    assert!(dir.path().join(".claude/skills/rigor/SKILL.md").is_file());
+    assert!(dir.path().join(".mcp.json").is_file());
+    assert!(!dir.path().join(".cursor").exists());
+    let gitignore = std::fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    assert!(gitignore.contains(".rigor/"));
+
+    // Zero-flag `rigor install` also succeeds using smart auto-detection
+    let zero_flag = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .arg("install")
+        .output()
+        .unwrap();
+    assert!(zero_flag.status.success());
+
+    // `rigor doctor --json` passes and redacts environment credentials
+    let secret = "sk-ant-doctor-secret-999";
+    let doc_ok = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .env("ANTHROPIC_API_KEY", secret)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        doc_ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&doc_ok.stderr)
+    );
+    let raw_stdout = String::from_utf8(doc_ok.stdout).unwrap();
+    assert!(!raw_stdout.contains(secret));
+    let report: Value = serde_json::from_str(&raw_stdout).unwrap();
+    assert_eq!(report["healthy"], true);
+
+    // Broken schema path causes `rigor doctor` to exit 1 with `healthy: false`
+    std::fs::remove_file(dir.path().join("schemas/output.schema.json")).unwrap();
+    let doc_bad = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(doc_bad.status.code(), Some(1));
+    let bad_report: Value = serde_json::from_slice(&doc_bad.stdout).unwrap();
+    assert_eq!(bad_report["healthy"], false);
+}

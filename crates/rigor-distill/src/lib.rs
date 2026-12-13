@@ -144,7 +144,7 @@ pub fn run_distill_pipeline(opts: &DistillOptions) -> Result<DistillReport, Dist
         };
         let manifest = RulePackManifest {
             pack_name: opts.pack_name.clone(),
-            pack_version: "0.1.0".to_string(),
+            pack_version: env!("CARGO_PKG_VERSION").to_string(),
             rules: accepted_rules.iter().map(|r| r.rule.clone()).collect(),
         };
         Some(WasmPackEmitter::emit_pack(

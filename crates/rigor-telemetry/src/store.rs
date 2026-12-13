@@ -30,7 +30,13 @@ pub enum TelemetryError {
 
     #[error("invalid export format `{0}`; expected `dpo` or `sft`")]
     InvalidFormat(String),
+
+    #[error("unsupported telemetry DB schema version {found} (max supported: {supported})")]
+    UnsupportedSchemaVersion { found: i32, supported: i32 },
 }
+
+/// Current SQLite `PRAGMA user_version` for `.rigor/telemetry.db` (Rigor 1.0 schema).
+pub const TELEMETRY_SCHEMA_VERSION: i32 = 1;
 
 /// An active adaptive micro-hint selected for prompt injection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,6 +131,13 @@ impl TelemetryStore {
     /// Returns the active [`TelemetryConfig`].
     pub fn config(&self) -> &TelemetryConfig {
         &self.config
+    }
+
+    /// Reads the SQLite `PRAGMA user_version` recorded in the telemetry database.
+    pub fn schema_version(&self) -> Result<i32, TelemetryError> {
+        let guard = self.conn.lock().map_err(|_| TelemetryError::LockPoisoned)?;
+        let ver: i32 = guard.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+        Ok(ver)
     }
 
     /// Records a batch of [`GateEventInput`] rows in a single transaction.
@@ -433,6 +446,14 @@ pub fn format_adaptive_hints(hints: &[AdaptiveHint]) -> Option<String> {
 }
 
 fn init_schema(conn: &Connection) -> Result<(), TelemetryError> {
+    let current_version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if current_version > TELEMETRY_SCHEMA_VERSION {
+        return Err(TelemetryError::UnsupportedSchemaVersion {
+            found: current_version,
+            supported: TELEMETRY_SCHEMA_VERSION,
+        });
+    }
+
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS gate_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -460,6 +481,10 @@ fn init_schema(conn: &Connection) -> Result<(), TelemetryError> {
             attempts_to_fix INTEGER NOT NULL
         );",
     )?;
+
+    if current_version < TELEMETRY_SCHEMA_VERSION {
+        conn.pragma_update(None, "user_version", TELEMETRY_SCHEMA_VERSION)?;
+    }
     Ok(())
 }
 
@@ -468,4 +493,56 @@ fn unix_secs_i64() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn initializes_and_verifies_sqlite_user_version() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("telemetry.db");
+
+        // Simulate a pre-1.0 DB with user_version = 0 and existing table
+        {
+            let raw = Connection::open(&db_path).unwrap();
+            raw.execute_batch(
+                "CREATE TABLE gate_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at INTEGER NOT NULL,
+                    session_id TEXT,
+                    model_id TEXT NOT NULL,
+                    path_pattern TEXT NOT NULL,
+                    rule_id TEXT NOT NULL,
+                    passed INTEGER NOT NULL,
+                    attempt INTEGER NOT NULL,
+                    hint_text TEXT
+                );",
+            )
+            .unwrap();
+        }
+
+        let store = TelemetryStore::open(&db_path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), TELEMETRY_SCHEMA_VERSION);
+        drop(store);
+
+        // Simulate a newer incompatible major schema version
+        {
+            let raw = Connection::open(&db_path).unwrap();
+            raw.pragma_update(None, "user_version", 99_i32).unwrap();
+        }
+        let err = match TelemetryStore::open(&db_path) {
+            Ok(_) => panic!("expected UnsupportedSchemaVersion error"),
+            Err(e) => e,
+        };
+        assert!(matches!(
+            err,
+            TelemetryError::UnsupportedSchemaVersion {
+                found: 99,
+                supported: TELEMETRY_SCHEMA_VERSION
+            }
+        ));
+    }
 }

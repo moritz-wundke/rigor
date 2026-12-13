@@ -44,7 +44,7 @@ impl FalsePositiveOracle {
     ) -> OracleVerification {
         let single_manifest = RulePackManifest {
             pack_name: "oracle_check".to_string(),
-            pack_version: "0.1.0".to_string(),
+            pack_version: env!("CARGO_PKG_VERSION").to_string(),
             rules: vec![rule.clone()],
         };
 

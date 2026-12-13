@@ -2,6 +2,7 @@
 
 mod cli;
 mod cmd_distill;
+mod cmd_doctor;
 mod cmd_hook;
 mod cmd_init;
 mod cmd_install;
@@ -78,6 +79,7 @@ async fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
             cmd_packs::execute(args, cfg_path)?;
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Doctor(args) => cmd_doctor::execute(args, cfg_path, db_path, cli.level),
     }
 }
 

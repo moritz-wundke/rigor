@@ -17,34 +17,37 @@ Get Rigor installed, enforcing `<1ms` deterministic checks in your repository an
 ## Minute 1: Install `rigor`
 
 <Tabs>
-  <TabItem value="cargo-git" label="Cargo (Git)" default>
+  <TabItem value="binary" label="macOS / Linux (Binary)" default>
 
-Install directly from GitHub into `~/.cargo/bin` (requires Rust `1.85+`):
+Install the latest prebuilt binary with automatic SHA-256 verification:
 
 ```bash
-cargo install --git https://github.com/moritz-wundke/rigor rigor-cli
+curl -fsSL https://github.com/moritz-wundke/rigor/releases/latest/download/install.sh | sh
 ```
 
   </TabItem>
-  <TabItem value="binary" label="Prebuilt Binary (macOS / Linux)">
+  <TabItem value="windows" label="Windows (PowerShell)">
 
-Download the latest prebuilt archive from [GitHub Releases](https://github.com/moritz-wundke/rigor/releases):
-
-```bash
-# Apple Silicon macOS (use x86_64-apple-darwin or x86_64-unknown-linux-gnu as needed)
-TARGET="aarch64-apple-darwin"
-curl -fsSL "https://github.com/moritz-wundke/rigor/releases/latest/download/rigor-$(curl -fsSL https://api.github.com/repos/moritz-wundke/rigor/releases/latest | grep -o '\"tag_name\": *\"[^\"]*\"' | cut -d'\"' -f4)-${TARGET}.tar.gz" \
-  | tar -xz rigor
-sudo mv rigor /usr/local/bin/rigor
+```powershell
+irm https://github.com/moritz-wundke/rigor/releases/latest/download/install.ps1 | iex
 ```
 
   </TabItem>
-  <TabItem value="source" label="From Local Clone">
+  <TabItem value="cargo" label="Cargo (crates.io)">
+
+Install from [crates.io](https://crates.io/crates/rigor-cli) into `~/.cargo/bin` (requires Rust `1.85+`):
+
+```bash
+cargo install rigor-cli --locked
+```
+
+  </TabItem>
+  <TabItem value="source" label="From Source">
 
 ```bash
 git clone https://github.com/moritz-wundke/rigor.git
 cd rigor
-cargo install --path crates/rigor-cli
+cargo install --path crates/rigor-cli --locked
 ```
 
   </TabItem>
@@ -83,10 +86,13 @@ Install non-destructive lifecycle hooks, skills, rules, and MCP configs in one c
 
 ```bash
 # Preview changes first (optional):
-rigor install --all --dry-run
+rigor install --dry-run
 
-# Wire up detected agents (Claude Code, Cursor, Codex CLI, Gemini CLI, MCP):
-rigor install --all
+# Auto-detect and wire up agents (Claude Code, Cursor, Codex CLI, Gemini CLI, MCP):
+rigor install
+
+# Verify config, command tools, credentials, and installed hooks:
+rigor doctor
 ```
 
 Whenever an agent writes or edits a file with a syntax error, architectural violation, leaked secret, or destructive SQL query, `rigor hook` catches it in `<1ms`, exits with code `2`, and feeds exact `file:line:col` diagnostics back to the agent so it self-heals on the spot.

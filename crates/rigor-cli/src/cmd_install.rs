@@ -63,7 +63,7 @@ pub fn run_install(
     args: &InstallArgs,
 ) -> Result<()> {
     let base_dir = global_home.unwrap_or(project_root);
-    let targets = resolve_targets(args, base_dir)?;
+    let targets = resolve_targets(args, base_dir);
 
     let mut plans: Vec<PlannedWrite> = Vec::new();
 
@@ -131,44 +131,42 @@ fn resolve_home_dir() -> Result<PathBuf> {
         .context("could not resolve home directory from HOME/USERPROFILE")
 }
 
-fn resolve_targets(args: &InstallArgs, base_dir: &Path) -> Result<InstallTargets> {
+fn resolve_targets(args: &InstallArgs, base_dir: &Path) -> InstallTargets {
     if args.claude || args.codex || args.cursor || args.gemini || args.mcp {
-        return Ok(InstallTargets {
+        return InstallTargets {
             claude: args.claude,
             codex: args.codex,
             cursor: args.cursor,
             gemini: args.gemini,
             mcp: args.mcp,
-        });
+        };
     }
 
-    if args.all {
-        let has_claude = base_dir.join(".claude").is_dir();
-        let has_codex = base_dir.join(".codex").is_dir() || base_dir.join("AGENTS.md").is_file();
-        let has_cursor = base_dir.join(".cursor").is_dir();
-        let has_gemini = base_dir.join(".gemini").is_dir();
-        let has_mcp = base_dir.join(".mcp.json").is_file() || base_dir.join(".vscode").is_dir();
+    // Default (including `--all` or zero target flags): auto-detect existing agent configs,
+    // or install all integrations when starting in a fresh workspace.
+    let has_claude = base_dir.join(".claude").is_dir();
+    let has_codex = base_dir.join(".codex").is_dir() || base_dir.join("AGENTS.md").is_file();
+    let has_cursor = base_dir.join(".cursor").is_dir();
+    let has_gemini = base_dir.join(".gemini").is_dir();
+    let has_mcp = base_dir.join(".mcp.json").is_file() || base_dir.join(".vscode").is_dir();
 
-        if has_claude || has_codex || has_cursor || has_gemini || has_mcp {
-            return Ok(InstallTargets {
-                claude: has_claude,
-                codex: has_codex,
-                cursor: has_cursor,
-                gemini: has_gemini,
-                mcp: true,
-            });
-        }
-
-        return Ok(InstallTargets {
-            claude: true,
-            codex: true,
-            cursor: true,
-            gemini: true,
+    if has_claude || has_codex || has_cursor || has_gemini || has_mcp {
+        return InstallTargets {
+            claude: has_claude,
+            codex: has_codex,
+            cursor: has_cursor,
+            gemini: has_gemini,
             mcp: true,
-        });
+        };
     }
 
-    bail!("specify at least one target flag (`--all`, `--claude`, `--codex`, `--cursor`, `--gemini`, or `--mcp`)")
+    InstallTargets {
+        claude: true,
+        codex: true,
+        cursor: true,
+        gemini: true,
+        mcp: true,
+    }
 }
 
 fn apply_plans(plans: &[PlannedWrite], dry_run: bool) -> Result<()> {

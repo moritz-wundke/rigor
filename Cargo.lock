@@ -2480,7 +2480,7 @@ dependencies = [
 
 [[package]]
 name = "rigor-bench"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2497,7 +2497,7 @@ dependencies = [
 
 [[package]]
 name = "rigor-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2520,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "rigor-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2536,7 +2536,7 @@ dependencies = [
 
 [[package]]
 name = "rigor-distill"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "regex",
  "rigor-core",
@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "rigor-providers"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "http",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "rigor-proxy"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2595,7 +2595,7 @@ dependencies = [
 
 [[package]]
 name = "rigor-rule-vm-guest"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "extism-pdk",
  "regex",
@@ -2606,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "rigor-telemetry"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "rigor-core",
@@ -2620,7 +2620,7 @@ dependencies = [
 
 [[package]]
 name = "rigor-validators"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "extism",

@@ -3,7 +3,8 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 
-use crate::cli::InitArgs;
+use crate::cli::{InitArgs, InstallArgs};
+use crate::cmd_install;
 
 const DEFAULT_OUTPUT_SCHEMA: &str = r#"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -29,7 +30,62 @@ const FINTECH_INVOICE_SCHEMA: &str = r#"{
 /// Executes `rigor init` in the current working directory.
 pub fn execute(args: &InitArgs) -> Result<()> {
     let cwd = std::env::current_dir().context("failed to determine current directory")?;
-    run_init_in(&cwd, &args.preset, args.force)
+    run_init_in(&cwd, &args.preset, args.force)?;
+    if args.install {
+        ensure_gitignore_entry(&cwd)?;
+        cmd_install::run_install(
+            &cwd,
+            None,
+            &InstallArgs {
+                all: true,
+                ..Default::default()
+            },
+        )?;
+        eprintln!(
+            "Next steps:\n  \
+             1. rigor validate .    # Run offline deterministic checks across workspace\n  \
+             2. rigor doctor        # Verify config, command tools, and provider API keys\n  \
+             3. rigor proxy         # Start Hold-and-Verify HTTP/SSE proxy on :8787"
+        );
+    } else {
+        eprintln!(
+            "Next steps:\n  \
+             1. rigor install       # Wire up Claude, Cursor, Codex, Gemini & MCP hooks\n  \
+             2. rigor validate .    # Run offline deterministic checks across workspace\n  \
+             3. rigor doctor        # Verify config, command tools, and provider API keys"
+        );
+    }
+    Ok(())
+}
+
+fn ensure_gitignore_entry(dir: &Path) -> Result<()> {
+    let gitignore_path = dir.join(".gitignore");
+    let existing = if gitignore_path.is_file() {
+        fs::read_to_string(&gitignore_path)
+            .with_context(|| format!("failed to read `{}`", gitignore_path.display()))?
+    } else {
+        String::new()
+    };
+
+    let already_ignored = existing.lines().any(|line| {
+        let t = line.trim();
+        matches!(t, ".rigor" | ".rigor/" | "/.rigor" | "/.rigor/")
+    });
+    if already_ignored {
+        return Ok(());
+    }
+
+    let updated = if existing.is_empty() {
+        ".rigor/\n".to_string()
+    } else if existing.ends_with('\n') {
+        format!("{existing}.rigor/\n")
+    } else {
+        format!("{existing}\n.rigor/\n")
+    };
+    fs::write(&gitignore_path, updated)
+        .with_context(|| format!("failed to write `{}`", gitignore_path.display()))?;
+    eprintln!("[RIGOR] Added `.rigor/` to `{}`", gitignore_path.display());
+    Ok(())
 }
 
 /// Scaffolds `rigor.toml` and `schemas/output.schema.json` inside `dir`.

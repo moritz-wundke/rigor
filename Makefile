@@ -1,4 +1,10 @@
-.PHONY: test lint bench-mock bench-free bench-cloud docs-dev docs-build
+.PHONY: build install test lint bench-mock bench-free bench-cloud docs-dev docs-build
+
+build:
+	cargo build --release --locked --bin rigor
+
+install:
+	cargo install --path crates/rigor-cli --locked
 
 test:
 	cargo test --workspace --offline

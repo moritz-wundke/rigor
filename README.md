@@ -23,32 +23,36 @@ Instead of hoping prompts like *"please output valid JSON and follow all rules"*
 ### 1. Install `rigor`
 
 ```bash
-# Install directly from GitHub into ~/.cargo/bin:
-cargo install --git https://github.com/moritz-wundke/rigor rigor-cli
+# macOS & Linux (prebuilt binary with SHA-256 verification):
+curl -fsSL https://github.com/moritz-wundke/rigor/releases/latest/download/install.sh | sh
 
-# Or from a local clone:
-cargo install --path crates/rigor-cli
+# Windows PowerShell:
+irm https://github.com/moritz-wundke/rigor/releases/latest/download/install.ps1 | iex
+
+# Or install via Cargo from crates.io (Rust 1.85+):
+cargo install rigor-cli --locked
 ```
 
-*(Prebuilt binaries for macOS, Linux, and Windows are also available on [GitHub Releases](https://github.com/moritz-wundke/rigor/releases).)*
+*(Prebuilt archives and `SHA256SUMS.txt` are available on [GitHub Releases](https://github.com/moritz-wundke/rigor/releases); see [`Dockerfile`](Dockerfile) for container sidecar deployments.)*
 
 ### 2. Initialize a Workspace
 
 ```bash
-rigor init --preset auto
+# Scaffold rigor.toml + wire up detected agent hooks & .gitignore in one step:
+rigor init --preset auto --install
 # Presets: auto | generic | json | rust | python | typescript | sql | fintech | unity
 ```
 
-This creates `rigor.toml` and `schemas/output.schema.json`. Reference configuration, schema, and runnable custom plugin pack examples live in [examples/rigor.toml](examples/rigor.toml), [examples/invoice.schema.json](examples/invoice.schema.json), and [examples/k8s-pack-plugin/](examples/k8s-pack-plugin/).
+This creates `rigor.toml` and `schemas/output.schema.json` (and with `--install`, adds `.rigor/` to `.gitignore` and configures detected coding agents). Reference configuration, schema, and runnable custom plugin pack examples live in [examples/rigor.toml](examples/rigor.toml), [examples/invoice.schema.json](examples/invoice.schema.json), and [examples/k8s-pack-plugin/](examples/k8s-pack-plugin/).
 
 ### 3. Install Cross-Agent Hooks, Skills, Rules & MCP
 
 ```bash
 # Auto-detect existing agent configs (or install all integrations)
-rigor install --all
+rigor install
 
 # Preview changes without touching disk
-rigor install --all --dry-run
+rigor install --dry-run
 
 # Or target specific tools (locally or globally with --global)
 rigor install --claude --codex --cursor --gemini --mcp
@@ -125,7 +129,8 @@ Rigor **never** logs or writes API keys or auth headers to `stdout`, `stderr`, a
 
 | Command | Purpose |
 | --- | --- |
-| `rigor init [--preset auto\|generic\|json\|rust\|python\|typescript\|sql\|fintech\|unity] [--force]` | Scaffold starter `rigor.toml` and `schemas/output.schema.json` |
+| `rigor init [--preset auto\|generic\|json\|rust\|python\|typescript\|sql\|fintech\|unity] [--install] [--force]` | Scaffold starter `rigor.toml` and `schemas/output.schema.json` (plus optional agent hook setup) |
+| `rigor doctor [--json]` | Verify workspace config, schemas, command tools, provider credentials, telemetry DB, and installed hooks |
 | `rigor validate\|check [PATH...] [--file <PATH> \| --stdin] [--schema <PATH>] [--lang <LANG>] [--json] [--hook-style]` | Offline deterministic validation across files, directories, or stdin |
 | `rigor run [<PROMPT> \| --prompt-file <PATH> \| --stdin] [--system <TEXT>] [--audit]` | Execute a prompt through `ExecutionEngine` |
 | `rigor proxy [--host <HOST>] [--port <PORT>] [--bind <HOST:PORT>]` | Start Hold-and-Verify HTTP/SSE reverse proxy |

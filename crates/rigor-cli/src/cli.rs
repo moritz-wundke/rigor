@@ -121,6 +121,9 @@ pub enum Commands {
 
     /// List, build, or inspect validator packs and custom Wasm plugins
     Packs(PacksArgs),
+
+    /// Check workspace config, schemas, command binaries, credentials, and agent hooks
+    Doctor(DoctorArgs),
 }
 
 #[derive(Debug, Args)]
@@ -132,6 +135,10 @@ pub struct InitArgs {
     /// Workspace preset (auto | generic | json | rust | python | typescript | sql | fintech | unity)
     #[arg(long, visible_alias = "template", default_value = "auto")]
     pub preset: String,
+
+    /// Also install detected AI agent hooks/MCP configs and add `.rigor/` to `.gitignore`
+    #[arg(long)]
+    pub install: bool,
 }
 
 #[derive(Debug, Args)]
@@ -232,7 +239,7 @@ pub struct HookArgs {
     pub event: String,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub struct InstallArgs {
     /// Auto-detect existing agent directories or install all supported integrations
     #[arg(long)]
@@ -395,4 +402,11 @@ pub struct PacksBuildArgs {
 pub struct PacksInspectArgs {
     /// Path to the .wasm validator pack to inspect
     pub wasm: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Emit machine-readable JSON readiness report on stdout
+    #[arg(long)]
+    pub json: bool,
 }

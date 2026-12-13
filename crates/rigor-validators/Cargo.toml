@@ -5,7 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Deterministic validators (JSON Schema, tree-sitter AST, SQL, Rhai, command) for Rigor"
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Deterministic validators (JSON Schema, Tree-sitter AST, SQL, Rhai, Wasm, and built-in packs) for Rigor"
 
 [features]
 default = ["wasm-plugins"]
@@ -18,7 +23,7 @@ jsonschema.workspace = true
 regex.workspace = true
 rhai.workspace = true
 rigor-core.workspace = true
-rule-vm-guest = { path = "../rule-vm-guest" }
+rigor-rule-vm-guest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlparser.workspace = true

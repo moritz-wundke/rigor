@@ -8,9 +8,46 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
+  preflight:
+    name: Preflight (Version, Lint, Test & Package)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify git tag matches Cargo.toml version
+        run: |
+          PKG_VERSION="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; m=json.load(sys.stdin); print(next(p["version"] for p in m["packages"] if p["name"]=="rigor-cli"))')"
+          EXPECTED_TAG="v${PKG_VERSION}"
+          if [ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]; then
+            echo "::error::Tag '${GITHUB_REF_NAME}' does not match Cargo.toml version '${PKG_VERSION}' (expected '${EXPECTED_TAG}')"
+            exit 1
+          fi
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Verify crates.io packaging
+        run: cargo package --workspace --no-verify --locked
+
   build:
     name: Build (${{ matrix.target }})
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
@@ -18,19 +55,24 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: ""
+            smoke_test: true
           - os: ubuntu-latest
             target: aarch64-unknown-linux-gnu
             ext: ""
             cross: true
+            smoke_test: false
           - os: macos-latest
             target: x86_64-apple-darwin
             ext: ""
+            smoke_test: false
           - os: macos-latest
             target: aarch64-apple-darwin
             ext: ""
+            smoke_test: true
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             ext: ".exe"
+            smoke_test: true
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -40,11 +82,11 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install Linux aarch64 cross-linker
+      - name: Install Linux aarch64 C/C++ cross-toolchain
         if: matrix.cross == true
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
       - uses: Swatinem/rust-cache@v2
 
@@ -52,7 +94,25 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-        run: cargo build --release --bin rigor --target ${{ matrix.target }}
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+        run: cargo build --release --locked --bin rigor --target ${{ matrix.target }}
+
+      - name: Smoke test binary (Unix)
+        if: matrix.smoke_test == true && matrix.os != 'windows-latest'
+        shell: bash
+        run: |
+          BIN="target/${{ matrix.target }}/release/rigor"
+          "${BIN}" --version
+          "${BIN}" packs list > /dev/null
+
+      - name: Smoke test binary (Windows)
+        if: matrix.smoke_test == true && matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $bin = "target/${{ matrix.target }}/release/rigor.exe"
+          & $bin --version
+          & $bin packs list | Out-Null
 
       - name: Package archive (Unix)
         if: matrix.os != 'windows-latest'
@@ -89,8 +149,13 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Generate consolidated SHA256SUMS.txt
+        run: |
+          (cd artifacts && cat *.sha256 | sort -k2 > SHA256SUMS.txt)
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

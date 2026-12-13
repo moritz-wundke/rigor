@@ -1,9 +1,16 @@
 [package]
-name = "rule-vm-guest"
+name = "rigor-rule-vm-guest"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Declarative rule-pack manifest evaluator and Extism Wasm guest runtime for Rigor"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

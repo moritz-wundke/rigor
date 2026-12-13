@@ -8,14 +8,20 @@ edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 repository = "https://github.com/moritz-wundke/rigor"
+homepage = "https://moritz-wundke.github.io/rigor/"
+documentation = "https://moritz-wundke.github.io/rigor/docs"
+readme = "README.md"
+keywords = ["llm", "verification", "mcp", "ai-agents", "guardrails"]
+categories = ["development-tools", "command-line-utilities"]
 
 [workspace.dependencies]
-rigor-core = { path = "crates/rigor-core" }
-rigor-validators = { path = "crates/rigor-validators" }
-rigor-providers = { path = "crates/rigor-providers" }
-rigor-proxy = { path = "crates/rigor-proxy" }
-rigor-telemetry = { path = "crates/rigor-telemetry" }
-rigor-distill = { path = "crates/rigor-distill" }
+rigor-core = { path = "crates/rigor-core", version = "0.1.0" }
+rigor-distill = { path = "crates/rigor-distill", version = "0.1.0" }
+rigor-providers = { path = "crates/rigor-providers", version = "0.1.0" }
+rigor-proxy = { path = "crates/rigor-proxy", version = "0.1.0" }
+rigor-rule-vm-guest = { path = "crates/rigor-rule-vm-guest", version = "0.1.0" }
+rigor-telemetry = { path = "crates/rigor-telemetry", version = "0.1.0" }
+rigor-validators = { path = "crates/rigor-validators", version = "0.1.0" }
 
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

@@ -4,12 +4,19 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Repair-trace miner, false-positive oracle, and Wasm rule-pack emitter for Rigor"
 
 [dependencies]
 regex.workspace = true
 rigor-core.workspace = true
+rigor-rule-vm-guest.workspace = true
 rigor-telemetry.workspace = true
-rule-vm-guest = { path = "../rule-vm-guest" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -17,7 +24,7 @@ sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-rigor-validators = { path = "../rigor-validators" }
+rigor-validators.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 wat.workspace = true

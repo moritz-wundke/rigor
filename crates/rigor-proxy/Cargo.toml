@@ -5,7 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Transparent HTTP/SSE Hold-and-Verify proxy for Rigor"
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Transparent OpenAI/Anthropic HTTP/SSE Hold-and-Verify proxy for Rigor"
 
 [dependencies]
 axum.workspace = true

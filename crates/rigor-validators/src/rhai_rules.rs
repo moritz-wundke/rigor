@@ -89,6 +89,12 @@ impl Validator for RhaiValidator {
             return Ok(());
         };
 
+        if let Some(lang) = crate::extract::language_from_context(ctx) {
+            if !matches!(lang.as_str(), "json" | "asmdef") {
+                return Ok(());
+            }
+        }
+
         let json_str = extract_json_candidate(&ctx.candidate);
         let parsed: serde_json::Value = match serde_json::from_str(&json_str) {
             Ok(v) => v,

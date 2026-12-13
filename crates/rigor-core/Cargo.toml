@@ -5,7 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Core domain types, configuration, directive parsing, and traits for Rigor"
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Core domain types, configuration, directive parsing, and closed-loop execution engine for Rigor"
 
 [dependencies]
 async-trait.workspace = true

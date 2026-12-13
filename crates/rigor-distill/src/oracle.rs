@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use rule_vm_guest::{
+use rigor_rule_vm_guest::{
     evaluate_manifest, path_matches_glob, GuestValidationInput, PackRule, RulePackManifest,
 };
 use serde::{Deserialize, Serialize};

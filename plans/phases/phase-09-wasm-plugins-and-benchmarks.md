@@ -1,13 +1,13 @@
 # Phase 9: Sandboxed Wasm Plugins, Observation-to-Wasm Distillation (`rigor distill`) & Benchmarks
 
-**Crate Focus:** `crates/rigor-validators` (`wasm.rs`), `crates/rule-vm-guest`, `crates/rigor-distill`, `crates/rigor-cli` (`cmd_distill.rs`), and `rigor-bench/`
+**Crate Focus:** `crates/rigor-validators` (`wasm.rs`), `crates/rigor-rule-vm-guest`, `crates/rigor-distill`, `crates/rigor-cli` (`cmd_distill.rs`), and `rigor-bench/`
 **Dependencies:** Phases 2, 4, and 8 (`ValidatorRegistry`, `ExecutionEngine`, `rigor-telemetry`).
 
 ---
 
 ## Objective
 1. Ship a polyglot sandboxed **WebAssembly validator plugin host** (`extism` / Wasmtime with CPU fuel caps, timeouts, and custom-section self-inspection) so teams can run custom `.wasm` validators safely.
-2. Implement the **Observation-to-Wasm Distillation pipeline (`rigor distill`)** that mines recurring `repair_traces` from `.rigor/telemetry.db`, synthesizes deterministic candidate rules, verifies them against a **False-Positive Oracle** (must catch `>= 80%` of historical failures and produce `0` false positives across historical chosen traces and live repository files), and emits standalone portable `.wasm` packs (`rigor_rules_v1` Wasm custom section over `rule-vm-guest`) without requiring `rustc` on end-user machines.
+2. Implement the **Observation-to-Wasm Distillation pipeline (`rigor distill`)** that mines recurring `repair_traces` from `.rigor/telemetry.db`, synthesizes deterministic candidate rules, verifies them against a **False-Positive Oracle** (must catch `>= 80%` of historical failures and produce `0` false positives across historical chosen traces and live repository files), and emits standalone portable `.wasm` packs (`rigor_rules_v1` Wasm custom section over `rigor-rule-vm-guest`) without requiring `rustc` on end-user machines.
 3. Ship the reproducible **`rigor-bench`** benchmark suite proving `Cheap Model + Rigor L3` beats unguarded frontier models on accuracy and cost per verified output.
 
 ---
@@ -21,7 +21,7 @@ rigor/
 │   │   ├── Cargo.toml                  # Optional/default `extism` dependency (`wasm-plugins` feature)
 │   │   └── src/
 │   │       └── wasm.rs                 # WasmValidator host loader, rigor_rules_v1 extractor & rigor_get_own_wasm_bytes host fn
-│   ├── rule-vm-guest/                  # extism-pdk Wasm guest (`cdylib`, wasm32-wasip1)
+│   ├── rigor-rule-vm-guest/            # extism-pdk Wasm guest (`cdylib`, wasm32-wasip1)
 │   │   ├── Cargo.toml
 │   │   └── src/lib.rs                  # Reads rigor_manifest / rigor_rules_v1 and evaluates Rhai / RegexDeny / ContainsDeny rules
 │   ├── rigor-distill/                  # Observation-to-Wasm distillation engine
@@ -66,7 +66,7 @@ rigor/
   - Extract `rigor_rules_v1` Wasm custom section (ID `0x00`) on load and inject via `Manifest::with_config([("rigor_manifest", json_str)])`.
   - Also register the `rigor_get_own_wasm_bytes` Extism host function so portable guests can inspect their own bytes.
 
-### 9.2 Wasm Rule VM Guest (`crates/rule-vm-guest`)
+### 9.2 Wasm Rule VM Guest (`crates/rigor-rule-vm-guest`)
 - Compiles to `cdylib` (`wasm32-wasip1`) using `extism-pdk` and `rhai` (`no_std` / `only_i64` / `only_f64` / `serde`).
 - Reads `RulePackManifest` from `config::get("rigor_manifest")` with fallback to `rigor_get_own_wasm_bytes()` + `extract_custom_section(..., "rigor_rules_v1")`.
 - Evaluates `RuleEvaluator::Rhai`, `RegexDeny`, and `ContainsDeny` rules filtered by `path_matches_glob`, returning structured `ValidationOutput`.

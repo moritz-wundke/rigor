@@ -6,9 +6,9 @@ use serde_json::{json, Map, Value};
 
 use crate::cli::InstallArgs;
 
-const ASSET_SKILL_MD: &str = include_str!("../../../assets/SKILL.md");
-const ASSET_CURSOR_RULE: &str = include_str!("../../../assets/cursor-rule.mdc");
-const ASSET_AGENTS_SNIPPET: &str = include_str!("../../../assets/agents-snippet.md");
+const ASSET_SKILL_MD: &str = include_str!("../assets/SKILL.md");
+const ASSET_CURSOR_RULE: &str = include_str!("../assets/cursor-rule.mdc");
+const ASSET_AGENTS_SNIPPET: &str = include_str!("../assets/agents-snippet.md");
 
 const RIGOR_START_MARKER: &str = "<!-- rigor:start -->";
 const RIGOR_END_MARKER: &str = "<!-- rigor:end -->";

@@ -3,9 +3,9 @@ use rigor_distill::{
     run_distill_pipeline, synthesize_rule_from_cluster, DistillOptions, FalsePositiveOracle,
     PackRule, RuleEvaluator, RulePackManifest, TraceMiner, WasmPackEmitter, MINIMAL_WASM_HEADER,
 };
+use rigor_rule_vm_guest::RIGOR_RULES_SECTION;
 use rigor_telemetry::TelemetryStore;
 use rigor_validators::extract_custom_section_host;
-use rule_vm_guest::RIGOR_RULES_SECTION;
 use tempfile::TempDir;
 
 #[test]

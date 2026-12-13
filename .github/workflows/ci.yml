@@ -33,8 +33,11 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test workspace
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: Benchmark mock smoke test
-        run: cargo run -p rigor-bench -- --mock --dataset rigor-bench/datasets
+        run: cargo run -p rigor-bench --locked -- --mock --dataset rigor-bench/datasets
+      - name: Verify crate packaging
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo package --workspace --no-verify --locked

@@ -2540,9 +2540,9 @@ version = "0.1.0"
 dependencies = [
  "regex",
  "rigor-core",
+ "rigor-rule-vm-guest",
  "rigor-telemetry",
  "rigor-validators",
- "rule-vm-guest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2594,6 +2594,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigor-rule-vm-guest"
+version = "0.1.0"
+dependencies = [
+ "extism-pdk",
+ "regex",
+ "rhai",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rigor-telemetry"
 version = "0.1.0"
 dependencies = [
@@ -2617,7 +2628,7 @@ dependencies = [
  "regex",
  "rhai",
  "rigor-core",
- "rule-vm-guest",
+ "rigor-rule-vm-guest",
  "serde",
  "serde_json",
  "sqlparser",
@@ -2665,17 +2676,6 @@ checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
 dependencies = [
  "rmp",
  "serde",
-]
-
-[[package]]
-name = "rule-vm-guest"
-version = "0.1.0"
-dependencies = [
- "extism-pdk",
- "regex",
- "rhai",
- "serde",
- "serde_json",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use rigor_rule_vm_guest::{PackRule, RuleEvaluator, RulePackManifest};
 use rigor_telemetry::{StoredRepairTrace, TelemetryError, TelemetryStore};
-pub use rule_vm_guest::{PackRule, RuleEvaluator, RulePackManifest};
 use serde::{Deserialize, Serialize};
 
 /// Cluster of structurally similar repair traces mined from telemetry.

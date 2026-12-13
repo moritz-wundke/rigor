@@ -5,7 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "CLI, MCP stdio server, and cross-agent hook runner for Rigor"
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "CLI, Hold-and-Verify proxy, MCP stdio server, and cross-agent hook runner for Rigor"
 
 [[bin]]
 name = "rigor"

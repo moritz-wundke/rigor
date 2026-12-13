@@ -6,7 +6,7 @@ This guide coordinates coding agents building **Rigor**, a dual-mode (HTTP/SSE p
 
 ## 1. System Architecture & Crate Dependency DAG
 
-Rigor compiles into a single cross-platform binary (`rigor`) from the Rust workspace (plus `rigor-bench` and `rule-vm-guest`):
+Rigor compiles into a single cross-platform binary (`rigor`) from the Rust workspace (plus `rigor-bench` and `rigor-rule-vm-guest`):
 
 ```text
                        ┌──────────────────┐
@@ -36,7 +36,7 @@ Rigor compiles into a single cross-platform binary (`rigor`) from the Rust works
 4. `rigor-telemetry` depends **only** on `rigor-core` + `rusqlite` (`bundled`) for local `.rigor/telemetry.db` persistence.
 5. `rigor-distill` depends on `rigor-core`, `rigor-telemetry`, and rule evaluators (`rhai`, `tree-sitter`, `sha2`) for offline `.wasm` rule pack synthesis.
 6. `rigor-proxy` depends on `rigor-core`, `rigor-validators`, `rigor-providers`, and optionally `rigor-telemetry`.
-7. `rigor-cli` wires all crates together and embeds `assets/` templates (and prebuilt `rule_vm_guest.wasm` when enabled) via `include_str!` / `include_bytes!`.
+7. `rigor-cli` wires all crates together and embeds `crates/rigor-cli/assets/` templates (and prebuilt `rigor_rule_vm_guest.wasm` when enabled) via `include_str!` / `include_bytes!`.
 
 ---
 
@@ -54,7 +54,7 @@ Execute phases in dependency order. Phases marked as parallel-capable may be del
 | **Phase 6** | [phase-06-cli-and-mcp-server.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-06-cli-and-mcp-server.md) | `rigor init` (preset auto-detect), `validate`/`check`, `run`, `proxy`, `rigor mcp` stdio server | Phases 4, 5 | Phase 7 (after CLI skeleton) | Next |
 | **Phase 7** | [phase-07-cross-agent-hooks-and-installer.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-07-cross-agent-hooks-and-installer.md) | `rigor hook` (Claude, Codex, Cursor, Gemini), session loop guard, `rigor install`, PITL `assets/` | Phase 6 | Phase 8 | Pending |
 | **Phase 8** | [phase-08-telemetry-and-adaptive-hints.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-08-telemetry-and-adaptive-hints.md) | `rigor-telemetry` SQLite store, Adaptive Micro-Hints, `ExecutionEngine` DPO/SFT capture, `stats`, `export-dataset` | Phases 5, 6, 7 | — | Pending |
-| **Phase 9** | [phase-09-wasm-plugins-and-benchmarks.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-09-wasm-plugins-and-benchmarks.md) | `extism` Wasm host (`wasm.rs`), `rule-vm-guest`, `rigor-distill` (`rigor distill`), and `rigor-bench` suite | Phases 2, 4, 8 | — | Pending |
+| **Phase 9** | [phase-09-wasm-plugins-and-benchmarks.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-09-wasm-plugins-and-benchmarks.md) | `extism` Wasm host (`wasm.rs`), `rigor-rule-vm-guest`, `rigor-distill` (`rigor distill`), and `rigor-bench` suite | Phases 2, 4, 8 | — | Pending |
 | **Phase 10** | [phase-10-e2e-verification-docs-and-release.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-10-e2e-verification-docs-and-release.md) | Workspace E2E suite, mock HTTP + hook/telemetry/distill fixtures, PITL `README.md`, CI & release | Phases 6–9 | — | Pending |
 | **Phase 11** | [phase-11-out-of-the-box-packs-and-choreography.md](file:///Users/moritz.wundke/personal/rigor/plans/phases/phase-11-out-of-the-box-packs-and-choreography.md) | Out-of-the-Box Validator Packs (Tree-sitter S-expr rules, Secret/PII scanner, Unity C#/.asmdef pack) & Multi-Stage Process Choreography | Phase 10 | — | Pending (Post-v0.1 Packs) |
 

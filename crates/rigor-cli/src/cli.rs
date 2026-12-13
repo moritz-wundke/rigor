@@ -303,7 +303,7 @@ pub struct DistillArgs {
     #[arg(long, default_value = "distilled_invariants")]
     pub pack_name: String,
 
-    /// Optional compiled rule-vm-guest.wasm template path
+    /// Optional compiled rigor_rule_vm_guest.wasm template path
     #[arg(long)]
     pub base_wasm: Option<PathBuf>,
 }

@@ -21,7 +21,7 @@ struct WasmCall {
 
 enum WasmRuntime {
     Extism(mpsc::UnboundedSender<WasmCall>),
-    Manifest(Arc<rule_vm_guest::RulePackManifest>),
+    Manifest(Arc<rigor_rule_vm_guest::RulePackManifest>),
 }
 
 /// Sandboxed WebAssembly validator host backed by `extism` / Wasmtime.
@@ -29,7 +29,8 @@ enum WasmRuntime {
 /// Pre-compiles a [`CompiledPlugin`] on a dedicated worker thread so `WasmValidator` is
 /// `Send + Sync` with microsecond per-call instantiation and fresh isolated linear memory.
 /// Manifest-only distilled `.wasm` packs (carrying a `rigor_rules_v1` custom section without
-/// an exported `validate` function) are evaluated natively via `rule_vm_guest::evaluate_manifest`.
+/// an exported `validate` function) are evaluated natively via
+/// `rigor_rule_vm_guest::evaluate_manifest`.
 pub struct WasmValidator {
     plugin_name: &'static str,
     runtime: WasmRuntime,
@@ -101,7 +102,7 @@ impl WasmValidator {
         // Extract optional `rigor_rules_v1` custom section up front for manifest-only distilled packs.
         let parsed_manifest = extract_custom_section_host(&wasm_bytes, CUSTOM_SECTION_NAME)
             .and_then(|bytes| {
-                serde_json::from_slice::<rule_vm_guest::RulePackManifest>(&bytes).ok()
+                serde_json::from_slice::<rigor_rule_vm_guest::RulePackManifest>(&bytes).ok()
             });
 
         let (init_tx, init_rx) =
@@ -282,7 +283,7 @@ impl Validator for WasmValidator {
             WasmRuntime::Manifest(manifest) => {
                 let manifest = Arc::clone(manifest);
                 let plugin_name = self.plugin_name;
-                let input = rule_vm_guest::GuestValidationInput {
+                let input = rigor_rule_vm_guest::GuestValidationInput {
                     candidate: ctx.candidate.clone(),
                     file_path: ctx
                         .file_path
@@ -293,7 +294,7 @@ impl Validator for WasmValidator {
                     config: self.plugin_config.clone(),
                 };
                 let guest_out = tokio::task::spawn_blocking(move || {
-                    rule_vm_guest::evaluate_manifest(&manifest, &input)
+                    rigor_rule_vm_guest::evaluate_manifest(&manifest, &input)
                 })
                 .await
                 .map_err(|err| {

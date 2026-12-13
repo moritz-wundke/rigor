@@ -579,6 +579,102 @@ fn e2e_mcp_binary_handshake_verify_validate_file_and_hints() {
     assert_eq!(lines[4]["result"]["isError"], false);
 }
 
+#[test]
+fn e2e_mcp_rigor_init_rust_preset_validates_non_json_source_files() {
+    let dir = TempDir::new().unwrap();
+    let init_out = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["init", "--preset", "rust"])
+        .output()
+        .unwrap();
+    assert!(init_out.status.success());
+
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("src/lib.rs"),
+        "pub fn double(x: i32) -> i32 {\n    x * 2\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/broken.rs"),
+        "pub fn broken( { let x = ; }\n",
+    )
+    .unwrap();
+
+    let mut child = Command::new(rigor_bin())
+        .current_dir(dir.path())
+        .args(["mcp", "--workspace", dir.path().to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        let reqs = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "validate_file",
+                    "arguments": { "path": "src/lib.rs" }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "validate_file",
+                    "arguments": { "path": "src/broken.rs" }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "verify_output",
+                    "arguments": {
+                        "candidate": "SELECT id FROM users WHERE active = true;",
+                        "language": "sql"
+                    }
+                }
+            }),
+        ];
+        for r in reqs {
+            writeln!(stdin, "{}", serde_json::to_string(&r).unwrap()).unwrap();
+        }
+    }
+
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(
+        lines[1]["result"]["isError"], false,
+        "valid Rust file should pass MCP validate_file under default `rigor init` config: {:?}",
+        lines[1]
+    );
+    assert_eq!(lines[2]["result"]["isError"], true);
+    let broken_body: Value =
+        serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(broken_body["issues"][0]["validator"], "ast");
+    assert_eq!(
+        lines[3]["result"]["isError"], false,
+        "valid SQL snippet should pass MCP verify_output without tripping JSON schema: {:?}",
+        lines[3]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_rigor_run_supports_piped_stdin_system_schema_target_path_and_audit_log() {
     let seen_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));

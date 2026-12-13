@@ -99,17 +99,18 @@ impl Validator for SchemaValidator {
             None
         };
 
-        let active_validator = override_validator.as_ref().or(self.compiled.as_deref());
-
-        if active_validator.is_none() {
-            if !self.strict_json {
-                return Ok(());
-            }
+        if override_validator.is_none() {
             if let Some(lang) = language_from_context(ctx) {
-                if lang != "json" {
+                if !matches!(lang.as_str(), "json" | "asmdef") {
                     return Ok(());
                 }
             }
+        }
+
+        let active_validator = override_validator.as_ref().or(self.compiled.as_deref());
+
+        if active_validator.is_none() && !self.strict_json {
+            return Ok(());
         }
 
         let json_str = extract_json_candidate(&ctx.candidate);
@@ -204,5 +205,19 @@ mod tests {
         assert_eq!(issues[0].validator, "schema");
         assert_eq!(issues[0].path.as_deref(), Some("/items/0/price"));
         assert!(!issues[0].fatal);
+
+        // Non-JSON source files skip static schema checks unless schema_override is explicitly set
+        let rust_ctx = ValidationContext {
+            candidate: "pub fn add(a: i32, b: i32) -> i32 { a + b }".to_string(),
+            file_path: Some(std::path::PathBuf::from("src/lib.rs")),
+            ..Default::default()
+        };
+        assert!(validator.validate(&rust_ctx).await.is_ok());
+
+        let forced_schema_on_rust = ValidationContext {
+            schema_override: Some(serde_json::json!({ "type": "object" })),
+            ..rust_ctx
+        };
+        assert!(validator.validate(&forced_schema_on_rust).await.is_err());
     }
 }

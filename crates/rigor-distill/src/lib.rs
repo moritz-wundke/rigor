@@ -11,8 +11,8 @@ use std::path::PathBuf;
 pub use emitter::{append_custom_section, sha256_hex, WasmPackEmitter, MINIMAL_WASM_HEADER};
 pub use miner::{PackRule, RuleEvaluator, RulePackManifest, TraceCluster, TraceMiner};
 pub use oracle::{FalsePositiveOracle, OracleVerification};
+pub use rigor_rule_vm_guest::{validate_manifest, RIGOR_RULES_SECTION};
 use rigor_telemetry::{TelemetryError, TelemetryStore};
-pub use rule_vm_guest::{validate_manifest, RIGOR_RULES_SECTION};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

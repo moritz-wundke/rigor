@@ -1,13 +1,13 @@
 use std::fs;
 use std::path::Path;
 
-use rule_vm_guest::{RulePackManifest, RIGOR_RULES_SECTION};
+use rigor_rule_vm_guest::{RulePackManifest, RIGOR_RULES_SECTION};
 use sha2::{Digest, Sha256};
 
 use crate::DistillError;
 
 /// Minimal valid W3C WebAssembly header (`\0asm` + version `1`) used when no compiled
-/// `rule-vm-guest.wasm` binary is supplied on disk.
+/// `rigor_rule_vm_guest.wasm` binary is supplied on disk.
 pub const MINIMAL_WASM_HEADER: &[u8] = b"\0asm\x01\0\0\0";
 
 /// Appends standard W3C Wasm custom sections (`rigor_rules_v1`) with LEB128 framing

@@ -84,7 +84,7 @@ const fn default_true() -> bool {
     true
 }
 
-/// Supported deterministic evaluation strategies inside `rule-vm-guest`.
+/// Supported deterministic evaluation strategies inside `rigor-rule-vm-guest`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RuleEvaluator {

@@ -6,12 +6,13 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use rigor_core::{
-    resolve_effective_policy_with_overrides, ChatMessage, CredentialMap, ExecutionEngine,
-    ExecutionRequest, LlmProvider, RigorConfig, RigorLevel, Role, TelemetrySink, ValidationContext,
+    resolve_effective_policy_with_overrides, ChatMessage, CredentialMap, EffectivePolicy,
+    ExecutionEngine, ExecutionRequest, LlmProvider, RigorConfig, RigorLevel, Role, TelemetrySink,
+    ValidationContext,
 };
 use rigor_providers::MultiProviderRouter;
 use rigor_telemetry::{format_adaptive_hints, TelemetryStore};
-use rigor_validators::ValidatorRegistry;
+use rigor_validators::{extract::language_from_context, ValidatorRegistry};
 use serde_json::{json, Value};
 
 use crate::cli::{config_base_dir, open_telemetry_store, McpArgs};
@@ -273,7 +274,8 @@ async fn handle_verify_output(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let policy = resolve_effective_policy_with_overrides(
+    let has_explicit_schema = schema_override.is_some();
+    let base_policy = resolve_effective_policy_with_overrides(
         &ctx.config,
         level_arg.or(ctx.level_override),
         None,
@@ -281,14 +283,16 @@ async fn handle_verify_output(
         schema_override.clone(),
     );
 
-    let val_ctx = ValidationContext {
+    let mut val_ctx = ValidationContext {
         candidate: candidate.clone(),
         language,
         file_path,
         workspace_root: Some(ctx.workspace_root.clone()),
-        schema_override: policy.schema.clone(),
+        schema_override: None,
         content_type: None,
     };
+    let policy = scope_mcp_policy(&base_policy, &val_ctx, has_explicit_schema);
+    val_ctx.schema_override = policy.schema.clone();
 
     match ctx.validators.validate_for_level(&policy, &val_ctx).await {
         Ok(()) => Ok(json!({
@@ -358,7 +362,7 @@ async fn handle_validate_file(
         .map_err(|e| (-32602, format!("Failed to read `{raw_path}`: {e}")))?;
 
     let level_arg = parse_optional_level(args.get("level"))?;
-    let policy = resolve_effective_policy_with_overrides(
+    let base_policy = resolve_effective_policy_with_overrides(
         &ctx.config,
         level_arg.or(ctx.level_override),
         None,
@@ -366,14 +370,16 @@ async fn handle_validate_file(
         None,
     );
 
-    let val_ctx = ValidationContext {
+    let mut val_ctx = ValidationContext {
         candidate: content,
         file_path: Some(safe_path),
         workspace_root: Some(ctx.workspace_root.clone()),
-        schema_override: policy.schema.clone(),
+        schema_override: None,
         language: None,
         content_type: None,
     };
+    let policy = scope_mcp_policy(&base_policy, &val_ctx, false);
+    val_ctx.schema_override = policy.schema.clone();
 
     match ctx.validators.validate_for_level(&policy, &val_ctx).await {
         Ok(()) => Ok(json!({
@@ -394,6 +400,33 @@ async fn handle_validate_file(
             }))
         }
     }
+}
+
+fn scope_mcp_policy(
+    policy: &EffectivePolicy,
+    ctx: &ValidationContext,
+    has_explicit_schema: bool,
+) -> EffectivePolicy {
+    let mut scoped = policy.clone();
+    let is_non_json = language_from_context(ctx)
+        .as_deref()
+        .is_some_and(|l| !matches!(l, "json" | "asmdef"));
+
+    if is_non_json {
+        scoped.policy.validators.retain(|name| {
+            if name == "rhai" {
+                return false;
+            }
+            if name == "schema" && !has_explicit_schema {
+                return false;
+            }
+            true
+        });
+        if !has_explicit_schema {
+            scoped.schema = None;
+        }
+    }
+    scoped
 }
 
 fn parse_optional_level(

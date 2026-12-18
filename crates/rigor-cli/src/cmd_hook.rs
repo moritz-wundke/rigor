@@ -514,11 +514,12 @@ async fn handle_stop(
             }
         });
 
+    // Agent Stop payloads carry the final chat reply (`last_assistant_message`): prose with
+    // illustrative snippets, not an artifact. Edited files are gated by the post-tool hook, so
+    // Stop validates only an explicit `candidate` or a file the payload names, and otherwise
+    // runs the `command` gate alone.
     let mut candidate = payload
-        .get("last_assistant_message")
-        .or_else(|| payload.get("candidate"))
-        .or_else(|| payload.get("response"))
-        .or_else(|| payload.get("message"))
+        .get("candidate")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
@@ -706,7 +707,9 @@ fn detect_unsafe_shell_command(command: &str, sql_allow_destructive: bool) -> Op
         return Some("blocked fork-bomb shell pattern".to_string());
     }
 
-    if !sql_allow_destructive {
+    // SQL keywords only count when the command runs a SQL client: `grep 'drop table'` or a
+    // commit message that mentions it is text, not a statement.
+    if !sql_allow_destructive && invokes_sql_client(command) {
         let normalized = command
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -723,6 +726,34 @@ fn detect_unsafe_shell_command(command: &str, sql_allow_destructive: bool) -> Op
         }
     }
     None
+}
+
+const SQL_CLIENTS: &[&str] = &[
+    "psql",
+    "mysql",
+    "mariadb",
+    "sqlite3",
+    "duckdb",
+    "sqlcmd",
+    "sqlplus",
+    "snowsql",
+    "bq",
+    "clickhouse",
+    "clickhouse-client",
+    "cockroach",
+    "usql",
+    "trino",
+    "beeline",
+    "spark-sql",
+];
+
+/// Returns `true` when any word of `command` names a SQL client binary (path prefixes allowed).
+fn invokes_sql_client(command: &str) -> bool {
+    command
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '`'))
+        .map(|tok| tok.trim_matches(['"', '\'']))
+        .map(|tok| tok.rsplit('/').next().unwrap_or(tok))
+        .any(|bin| SQL_CLIENTS.contains(&bin))
 }
 
 fn is_catastrophic_rm(command: &str) -> bool {

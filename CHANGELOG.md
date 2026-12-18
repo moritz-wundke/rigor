@@ -4,6 +4,12 @@ All notable changes to **Rigor** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Agent `Stop` hook no longer validates the final chat reply.** `last_assistant_message`, `response`, and `message` are prose, not artifacts: with a configured output schema (the `rigor init` default) every prose reply failed as invalid JSON, and partial fenced snippets failed the `ast` gate, blocking the turn up to `max_retries` times. `Stop` now validates only an explicit `candidate` or a payload `file_path`, and otherwise runs the `command` gate alone.
+- **Pre-tool destructive-SQL check only fires for SQL client invocations.** `DROP TABLE`, `DROP DATABASE`, and `TRUNCATE TABLE` text now blocks a shell command only when it runs a SQL client (`psql`, `mysql`, `mariadb`, `sqlite3`, `duckdb`, `sqlcmd`, `sqlplus`, `snowsql`, `bq`, `clickhouse`, `cockroach`, `usql`, `trino`, `beeline`, `spark-sql`), so `grep 'drop table'` and commit messages pass.
+
 ## [1.0.0] - 2026-12-13
 
 ### Added

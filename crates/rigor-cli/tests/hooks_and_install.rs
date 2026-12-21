@@ -206,6 +206,8 @@ fn codex_cursor_and_gemini_payloads_normalize_identically() {
         "rm -rf / && rm -rf /tmp/a",
         "rm -fr /",
         "psql -c \"DROP   TABLE users;\"",
+        "echo 'TRUNCATE TABLE invoices;' | sqlite3 app.db",
+        "/usr/local/bin/mysql -e 'drop database prod'",
     ] {
         let claude_pre_bad = run_hook(
             dir.path(),
@@ -223,7 +225,14 @@ fn codex_cursor_and_gemini_payloads_normalize_identically() {
             "expected block for `{bad_cmd}`"
         );
     }
-    for safe_cmd in ["rm -rf /Users/dev/app/target", "truncate -s 0 app.log"] {
+    // SQL keywords in commands that run no SQL client are text (search patterns, commit messages)
+    for safe_cmd in [
+        "rm -rf /Users/dev/app/target",
+        "truncate -s 0 app.log",
+        "grep -ri 'drop table' migrations/",
+        "git commit -m \"Handle DROP DATABASE in the parser\"",
+        "sqlite3 app.db 'select count(*) from users'",
+    ] {
         let claude_pre_safe = run_hook(
             dir.path(),
             &["--agent", "claude", "pre-tool"],
@@ -363,6 +372,62 @@ cmd = "{fail_cmd}"
     );
 
     let _ = std::fs::remove_file(&state_file);
+}
+
+#[test]
+fn stop_ignores_final_chat_reply_and_validates_explicit_candidate() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("schemas")).unwrap();
+    std::fs::write(
+        dir.path().join("schemas/output.schema.json"),
+        r#"{"type":"object"}"#,
+    )
+    .unwrap();
+    // Same shape `rigor init` scaffolds: a configured output schema plus AST checks at L2
+    std::fs::write(
+        dir.path().join("rigor.toml"),
+        r#"
+[default]
+level = "L2"
+
+[validators.schema]
+path = "./schemas/output.schema.json"
+
+[validators.ast]
+languages = ["rust", "json"]
+"#,
+    )
+    .unwrap();
+
+    // Prose reply with a partial snippet: neither JSON nor complete Rust, and not an artifact
+    let session = format!("stop-reply-test-{}", std::process::id());
+    let reply_stop = run_hook(
+        dir.path(),
+        &["--agent", "claude", "stop"],
+        &json!({
+            "session_id": session,
+            "hook_event_name": "Stop",
+            "last_assistant_message": "Fixed the guard:\n\n```rust\n    if x < y {\n        return;\n```\n"
+        }),
+    );
+    assert_eq!(
+        reply_stop.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&reply_stop.stderr)
+    );
+
+    // An explicit `candidate` is still validated
+    let candidate_stop = run_hook(
+        dir.path(),
+        &["--agent", "auto", "stop"],
+        &json!({ "session_id": session, "candidate": "{not json" }),
+    );
+    assert_eq!(candidate_stop.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&candidate_stop.stderr);
+    assert!(stderr.contains("[schema]"), "stderr was: {stderr}");
+
+    let _ = std::fs::remove_file(std::env::temp_dir().join(format!("rigor-hook-{session}.json")));
 }
 
 #[test]

@@ -271,18 +271,22 @@ mod tests {
 
     #[tokio::test]
     async fn command_validator_passes_captures_stderr_and_kills_on_timeout() {
+        // Generous upper bound: a cold process spawn on a Windows CI runner can take seconds.
         let pass_v = CommandValidator::from_config(&CommandConfig {
             cmd: Some("echo ok".to_string()),
             args: Vec::new(),
-            timeout_ms: 2_000,
+            timeout_ms: 30_000,
             working_dir: None,
         });
-        assert!(pass_v.validate(&ValidationContext::default()).await.is_ok());
+        pass_v
+            .validate(&ValidationContext::default())
+            .await
+            .unwrap();
 
         let fail_v = CommandValidator::from_config(&CommandConfig {
             cmd: Some("sh".to_string()),
             args: vec!["-c".to_string(), "echo boom >&2; exit 1".to_string()],
-            timeout_ms: 2_000,
+            timeout_ms: 30_000,
             working_dir: None,
         });
         let issues = fail_v
